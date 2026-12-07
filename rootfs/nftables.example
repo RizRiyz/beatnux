@@ -1,0 +1,23 @@
+#!/usr/sbin/nft -f
+# A firewall for Beatnux: copy to /etc/nftables.conf and it loads at boot
+# (or now: nft -f /etc/nftables.conf).  Incoming: only replies, SSH, mDNS,
+# DHCP replies, ping and IPv6's neighbour discovery; everything going out is
+# allowed.  "flush ruleset" also drops the access point's sharing (table
+# beat-share): after loading this by hand, run beat-wifi share on again.
+flush ruleset
+
+table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iifname "lo" accept
+		tcp dport 22 accept				# SSH, SFTP
+		udp dport 5353 accept				# mDNS (beatnux.local)
+		udp dport 68 accept				# DHCP replies (eth0)
+		iifname "eth1" udp dport { 53, 67 } accept	# the access point's devices: DNS, DHCP
+		icmp type echo-request limit rate 5/second accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, echo-request } accept
+		# udp dport 51820 accept			# WireGuard, if the board listens
+	}
+}

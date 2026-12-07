@@ -1,0 +1,158 @@
+#!/bin/sh
+# Beatnux init.  The root (/dev/vda) is a read-only squashfs; it becomes
+# writable as an overlay: the changes go to UBIFS on the flash's data
+# partition (mtd0, raw flash from hart 0), mounted at /overlay; the squashfs
+# stays at /rom.  /tmp is RAM, /data the SD card's data disk if there is one.
+# Each new process costs ~10 ms here (mostly the fork), so init starts few of
+# them: shell builtins where it can.
+mark() { echo "init: $*" > /dev/kmsg; }	# boot profile, in dmesg
+# exported: beat-run looks programs up in it (/usr/sbin: dropbear, mdnsd)
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+mark start
+
+# UBI on mtd0 (it formats an empty flash itself), one volume "root" (made on
+# the first boot), UBIFS on it (formatted on its first mount).  A flash that
+# holds something else (no UBI header "UBI#" at the start of any block) is
+# erased first; one that has UBI blocks is never erased here, even if UBI
+# will not attach it.
+flash() {
+	[ -c /dev/mtd0 ] || return 1
+	if ! ubiattach -m 0 /dev/ubi_ctrl >/dev/null 2>&1; then
+		# the size, in 64 KiB blocks; unknown: not erased
+		mount -t sysfs sys /sys	# (left under /rom: the new root mounts its own)
+		n=0
+		for f in /sys/devices/platform/*/mtd0/size; do read -r n < "$f"; done
+		[ "$n" -gt 0 ] 2>/dev/null || { echo "flash: size unknown; not erased"; return 1; }
+		i=0 n=$((n / 65536))
+		while [ $i -lt $n ]; do
+			[ "$(dd if=/dev/mtd0 bs=4 skip=$((i * 16384)) count=1 2>/dev/null)" = "UBI#" ] && {
+				echo "flash: UBI will not attach it; not erased (see dmesg)"
+				return 1
+			}
+			i=$((i + 1))
+		done
+		echo "flash: first use, erasing (~10 s)"
+		flash_eraseall -q /dev/mtd0 && ubiattach -m 0 /dev/ubi_ctrl >/dev/null || return 1
+	fi
+	# a new volume (first use): ubimkvol reads UBI's sizes from sysfs
+	if [ ! -c /dev/ubi0_0 ]; then
+		[ -d /sys/class/ubi ] || mount -t sysfs sys /sys
+		ubimkvol /dev/ubi0 -N root -m >/dev/null || return 1
+	fi
+	mount -t ubifs -o noatime ubi0:root /overlay
+}
+mark "flash"
+if ! flash; then
+	echo "flash: not usable; changes to / are kept in RAM until the next boot"
+	mount -t tmpfs -o mode=755 tmpfs /overlay
+fi
+mark "overlay"
+mkdir -p /overlay/upper /overlay/work
+mount -t overlay -o lowerdir=/,upperdir=/overlay/upper,workdir=/overlay/work overlay /mnt
+mount --move /dev /mnt/dev
+cd /mnt
+pivot_root . rom
+cd /
+mount --move /rom/overlay /overlay
+
+mkdir -p /dev/pts
+mount -a
+# The SD card's data image (ext4 with a journal: the kernel replays it after
+# a reset), found by its serial (hart 0 names it).  A new one (no ext magic
+# 0xef53 at byte 1080) is formatted first; s_state (byte 1082) bit 1 means
+# errors were found: check it.
+data() {
+	set -- "$1" $(od -An -tx1 -j1080 -N4 "$1")
+	if [ "$2$3" != "53ef" ]; then
+		echo "formatting $1 (data)"
+		mke2fs -q -t ext4 -L data "$1"
+	elif [ $((0x$4 & 2)) -ne 0 ]; then
+		e2fsck -p "$1" >/dev/null 2>&1
+		[ $? -ge 4 ] && echo "$1 (data) needs repair: run e2fsck $1"
+	fi
+	mount -t ext4 "$1" /data
+}
+# Swap in RAM: zram0 (LZ4), half the RAM's size; pages out compress ~2-3x
+zram() {
+	[ -e /sys/block/zram0/disksize ] || return
+	read -r key kb unit < /proc/meminfo	# MemTotal
+	echo "$((kb / 2))K" > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null && swapon /dev/zram0
+}
+# Firewall, SSH, Wi-Fi, mDNS.  root starts with no password: SSH lets nobody
+# in until "passwd" is run on the board or a key is put in
+# /root/.ssh/authorized_keys.
+services() {
+	ip link set lo up
+	# the firewall, if one was written (an example: /etc/nftables.example)
+	[ -f /etc/nftables.conf ] && nft -f /etc/nftables.conf
+	# (beat-run: the daemons and what they start run at nice 0, Ctrl-C working)
+	# port 22 (and SFTP); the host keys are made on the first connection (-R)
+	beat-run dropbear -R -P /tmp/dropbear.pid
+	# beatnux.local, and SSH as a service (/etc/mdns.d), on every network
+	beat-run mdnsd
+	# hart 0 resets the board if this stops for 30 s (Linux hung)
+	beat-run watchdog -T 30 -t 10 /dev/watchdog
+	# only a network the user chose to save (beat-wifi connect)
+	[ -f /etc/wifi.conf ] || [ -f /etc/wifi-eap.conf ] || [ -f /etc/wifi-ap.conf ] && beat-run beat-wifi auto &
+}
+# The card, swap and the services start at nice 10, the shells (beat-run) at
+# 0: the prompt comes first (it used to share the CPU with them).
+renice 10 -p 1 >/dev/null
+# The last boot ended with a panic or a watchdog reset (hart 0's note): keep
+# its crash log (pstore: the panic's kernel log, the console before the reset)
+# in /var/crash/N on the flash, the last three.
+read -r why < /sys/bus/platform/devices/50e00000.beat-link/last_reset
+case "$why" in
+panic | watchdog)
+	mount -t pstore pstore /sys/fs/pstore
+	n=1
+	while [ -d /var/crash/$n ]; do n=$((n + 1)); done
+	mkdir -p /var/crash/$n && cp /sys/fs/pstore/* /var/crash/$n/ 2>/dev/null
+	rm -f /sys/fs/pstore/dmesg-* /var/crash/$((n - 3))/* 2>/dev/null
+	rmdir /var/crash/$((n - 3)) 2>/dev/null
+	echo "the last boot ended with a $why: its log is in /var/crash/$n"
+	;;
+esac
+for b in /sys/block/vd*; do
+	read -r s < "$b/serial"
+	[ "$s" = sd:data.img ] && { data /dev/${b##*/} & }
+done
+echo beatnux > /proc/sys/kernel/hostname
+# (the services load in the background: not before the shell)
+zram &
+services &
+renice 0 -p 1 >/dev/null
+mark "shell"
+read -r release < /proc/sys/kernel/osrelease
+read -r model < /proc/device-tree/model
+read -r up idle < /proc/uptime
+while read -r key kb unit; do [ "$key" = MemFree: ] && break; done < /proc/meminfo
+echo
+echo "Beatnux $release on $model"
+echo "up ${up} s, $kb KB free"
+# Reboot, poweroff and halt (BusyBox's send init TERM, USR2, USR1): stop
+# everything, then leave the flash overlay and the card's disk clean, so the
+# next boot needs no UBIFS recovery or ext4 journal replay.  Linux then asks
+# hart 0 (through OpenSBI) to reset the chip, or to switch it off.
+down() {
+	trap '' TERM USR1 USR2
+	echo "$1: stopping"
+	mark "$1"
+	kill -TERM -1; usleep 300000; kill -KILL -1; usleep 100000
+	sync
+	umount /data 2>/dev/null
+	umount /media/usb 2>/dev/null
+	mount -o remount,ro /
+	mount -o remount,ro /overlay
+	$1 -f
+}
+trap 'down reboot' TERM
+trap 'down poweroff' USR2
+trap 'down halt' USR1
+# a shell on the screen (keyboard) and one on the serial console, in the
+# background (init waits for the signals above); beat-run gives them Ctrl-C
+(while true; do beat-run setsid sh -c 'exec sh -l <>/dev/tty1 >&0 2>&1'; done) &
+(while true; do beat-run setsid cttyhack sh -l <>/dev/console >&0 2>&1; done) &
+while true; do
+	wait
+done

@@ -1,0 +1,3 @@
+# mDNS-SD: SSH on this board (mdnsd)
+type _ssh._tcp
+port 22

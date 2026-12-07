@@ -1,0 +1,324 @@
+#!/bin/sh
+# beat-wifi: the board's Wi-Fi.  Hart 0's radio is a station; Linux sees it as
+# eth0 (virtio-net) and gets its address by DHCP.  It can also be an access
+# point: eth1, the board is 192.168.4.1 and hands out addresses; devices that
+# join reach the board (ssh root@192.168.4.1), and the internet through it
+# only if sharing is on (NAT to eth0: beat-wifi share on).
+#   beat-wifi scan              networks in range
+#   beat-wifi connect [NAME]    join one (the password is typed here, not shown)
+#   beat-wifi connect-eap [NAME] join an enterprise network (PEAP / TTLS, e.g. eduroam)
+#   beat-wifi status            state, signal, address
+#   beat-wifi ap [NAME] [CH]    be an access point (WPA2/WPA3, or open)
+#   beat-wifi ap-off            stop the access point
+#   beat-wifi share on|off      the access point's devices reach the internet
+#                               through the board (NAT), kept for next time
+#   beat-wifi off               radio off (station and access point)
+#   beat-wifi forget            delete the saved network
+#   beat-wifi forget-ap         delete the saved access point
+L=/sys/bus/platform/devices/50e00000.beat-link
+CONF=/etc/wifi.conf
+EAPCONF=/etc/wifi-eap.conf
+APCONF=/etc/wifi-ap.conf
+SHARECONF=/etc/wifi-share
+
+state() { cat $L/wifi; }
+
+dhcp() {
+	ip link set eth0 up
+	[ -f /tmp/udhcpc.pid ] && kill "$(cat /tmp/udhcpc.pid)" 2>/dev/null
+	# stays in the background to renew the lease
+	udhcpc -i eth0 -b -t 6 -T 2 -p /tmp/udhcpc.pid -s /usr/share/udhcpc/default.script >/dev/null 2>&1
+	ip -4 addr show eth0 | grep -o 'inet [0-9./]*'
+}
+
+wait_connected() {	# up to 25 s
+	i=0
+	while [ $i -lt 250 ]; do
+		case "$(state)" in
+		connected*) return 0 ;;
+		failed*) return 1 ;;
+		esac
+		sleep 0.1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+nl='
+'
+join() {	# join NAME PASSWORD
+	# one write: the driver takes each write as a whole request (printf may
+	# write in pieces); echo without -e leaves backslashes in the password alone
+	echo "connect$nl$1$nl$2" > $L/wifi || return 1
+	wait_connected
+}
+
+# join_eap NAME METHOD IDENTITY USER PASSWORD DOMAIN CAFILE
+join_eap() {
+	if [ -n "$7" ]; then
+		cat "$7" > $L/wifi_ca || return 1
+	else
+		echo > $L/wifi_ca
+	fi
+	echo "connect-eap$nl$1$nl$2$nl$3$nl$4$nl$5$nl$6" > $L/wifi || return 1
+	wait_connected
+}
+
+# ap_up NAME PASSWORD CHANNEL: the access point, eth1's address, DHCP on it
+ap_up() {
+	echo "on$nl$1$nl$2$nl$3" > $L/wifi_ap || return 1
+	i=0
+	while :; do	# up to 10 s
+		case "$(cat $L/wifi_ap)" in
+		on*) break ;;
+		failed*) return 1 ;;
+		esac
+		[ $i -ge 100 ] && return 1
+		sleep 0.1
+		i=$((i + 1))
+	done
+	ip -4 addr flush dev eth1
+	ip addr add 192.168.4.1/24 dev eth1
+	ip link set eth1 up
+	dhcpd
+	[ -f $SHARECONF ] && share_up
+	return 0
+}
+
+# DHCP on eth1.  Sharing: the board is the devices' router and DNS (relayed
+# to eth0's name server); otherwise neither: it is not a way to the internet.
+dhcpd() {
+	[ -f /tmp/udhcpd.pid ] && kill "$(cat /tmp/udhcpd.pid)" 2>/dev/null
+	{
+		printf '%s\n' 'start 192.168.4.2' 'end 192.168.4.20' 'interface eth1' 'max_leases 19' \
+			'pidfile /tmp/udhcpd.pid' 'lease_file /tmp/udhcpd.leases' 'option subnet 255.255.255.0' \
+			'option lease 3600'
+		[ -f $SHARECONF ] && printf '%s\n' 'option router 192.168.4.1' 'option dns 192.168.4.1'
+	} > /tmp/udhcpd.conf
+	: > /tmp/udhcpd.leases
+	udhcpd /tmp/udhcpd.conf
+}
+
+# Sharing (nftables, table ip beat-share): forwarding on; eth1's devices out
+# through eth0 with the board's address (masquerade), only replies back in;
+# DNS to 192.168.4.1 goes on to eth0's first name server
+share_up() {
+	dns=
+	while read -r k v; do [ "$k" = nameserver ] && { dns=$v; break; }; done < /tmp/resolv.conf 2>/dev/null
+	nft delete table ip beat-share 2>/dev/null
+	nft -f - <<EOF || return 1
+table ip beat-share {
+	chain pre {
+		type nat hook prerouting priority dstnat;
+		${dns:+iifname "eth1" ip daddr 192.168.4.1 udp dport 53 dnat to $dns}
+		${dns:+iifname "eth1" ip daddr 192.168.4.1 tcp dport 53 dnat to $dns}
+	}
+	chain post {
+		type nat hook postrouting priority srcnat;
+		oifname "eth0" ip saddr 192.168.4.0/24 masquerade
+	}
+	chain forwarding {
+		type filter hook forward priority filter; policy drop;
+		iifname "eth1" oifname "eth0" accept
+		iifname "eth0" oifname "eth1" ct state established,related accept
+	}
+}
+EOF
+	echo 1 > /proc/sys/net/ipv4/ip_forward
+	: > /tmp/sharing
+}
+
+share_down() {
+	rm -f /tmp/sharing
+	echo 0 > /proc/sys/net/ipv4/ip_forward
+	nft delete table ip beat-share 2>/dev/null
+}
+
+ap_on() { case "$(cat $L/wifi_ap)" in on*) return 0 ;; esac; return 1; }
+
+ap_down() {
+	share_down
+	[ -f /tmp/udhcpd.pid ] && kill "$(cat /tmp/udhcpd.pid)" 2>/dev/null
+	rm -f /tmp/udhcpd.pid
+	ip -4 addr flush dev eth1 2>/dev/null
+	ip link set eth1 down 2>/dev/null
+}
+
+ask() {	# ask PROMPT: answer in $a
+	printf '%s' "$1"
+	read -r a
+}
+
+remember() {	# remember FILE LINES...: if the user says so
+	f=$1
+	shift
+	printf 'remember it on the flash (%s, readable by root only)? [y/N] ' "$f"
+	read -r yn
+	case "$yn" in
+	y | Y)
+		{ [ "$f" = $CONF ] || [ "$f" = $EAPCONF ]; } && rm -f $CONF $EAPCONF	# one saved network
+		# synced: UBIFS writes back, and a reset soon after would leave the file empty
+		(umask 077; for l in "$@"; do printf '%s\n' "$l"; done > "$f") && sync && echo "saved: used at boot" ;;
+	esac
+}
+
+case "$1" in
+scan)
+	n=$(cat $L/wifi_scans)
+	echo scan > $L/wifi
+	i=0
+	while [ "$(cat $L/wifi_scans)" = "$n" ]; do
+		[ $i -gt 100 ] && { echo "the radio did not answer"; exit 1; }
+		sleep 0.1
+		i=$((i + 1))
+	done
+	echo "  dBm  ch  security   name"
+	sort -rn $L/wifi_scan | while read -r rssi ch auth ssid; do
+		printf '%5s %3s  %-10s %s\n' "$rssi" "$ch" "$auth" "$ssid"
+	done
+	;;
+connect)
+	ssid=$2
+	if [ -z "$ssid" ]; then
+		printf 'network name: '
+		read -r ssid
+	fi
+	[ -z "$ssid" ] && exit 1
+	printf 'password for %s (empty if open): ' "$ssid"
+	stty -echo 2>/dev/null
+	read -r pass
+	stty echo 2>/dev/null
+	echo
+	echo "connecting to $ssid..."
+	if ! join "$ssid" "$pass"; then
+		pass=
+		echo "could not connect: $(state)"
+		exit 1
+	fi
+	echo "$(state)"
+	remember $CONF "$ssid" "$pass"
+	pass=
+	dhcp || echo "no address from DHCP yet (udhcpc keeps trying)"
+	;;
+connect-eap)
+	ssid=$2
+	[ -z "$ssid" ] && { ask 'network name: '; ssid=$a; }
+	[ -z "$ssid" ] && exit 1
+	ask 'method: peap, ttls (MSCHAPv2 inside), ttls-pap, ttls-chap [peap]: '; method=${a:-peap}
+	ask 'user name (e.g. you@example.org): '; user=$a
+	printf 'password (not shown): '
+	stty -echo 2>/dev/null
+	read -r pass
+	stty echo 2>/dev/null
+	echo
+	ask 'anonymous identity (empty: the user name): '; ident=$a
+	ask "the server's domain, e.g. radius.example.org (empty: not checked): "; domain=$a
+	ask 'CA certificate, a PEM file (empty: the server is not checked): '; ca=$a
+	[ -z "$ca" ] && echo "warning: without a CA certificate any access point can pose as this network and get your login"
+	echo "connecting to $ssid..."
+	if ! join_eap "$ssid" "$method" "$ident" "$user" "$pass" "$domain" "$ca"; then
+		pass=
+		echo "could not connect: $(state)"
+		exit 1
+	fi
+	echo "$(state)"
+	remember $EAPCONF "$ssid" "$method" "$ident" "$user" "$pass" "$domain" "$ca"
+	pass=
+	dhcp || echo "no address from DHCP yet (udhcpc keeps trying)"
+	;;
+auto)	# init: the saved access point and network, if there are any
+	if [ -f $APCONF ]; then
+		{ read -r ssid; read -r pass; read -r ch; } < $APCONF
+		ap_up "$ssid" "$pass" "$ch" >/dev/null
+		pass=
+	fi
+	if [ -f $EAPCONF ]; then
+		{ read -r ssid; read -r method; read -r ident; read -r user; read -r pass; read -r domain; read -r ca; } < $EAPCONF
+		join_eap "$ssid" "$method" "$ident" "$user" "$pass" "$domain" "$ca" && dhcp >/dev/null
+	elif [ -f $CONF ]; then
+		{ read -r ssid; read -r pass; } < $CONF
+		join "$ssid" "$pass" && dhcp >/dev/null
+	fi
+	;;
+status)
+	echo status > $L/wifi
+	sleep 0.1
+	echo "wifi: $(state)"
+	ip -4 addr show eth0 2>/dev/null | grep -o 'inet [0-9./]*'
+	ip route 2>/dev/null | grep default
+	echo "frames: $(cat $L/wifi_stats)"
+	echo "access point: $(cat $L/wifi_ap)$([ -f /tmp/sharing ] && echo ', sharing')"
+	;;
+ap)
+	ssid=${2:-$(hostname)}
+	ch=${3:-6}
+	printf 'password for %s (8-63 characters; empty: open, anyone can join): ' "$ssid"
+	stty -echo 2>/dev/null
+	read -r pass
+	stty echo 2>/dev/null
+	echo
+	if [ -n "$pass" ] && [ ${#pass} -lt 8 -o ${#pass} -gt 63 ]; then
+		pass=
+		echo "a password needs 8 to 63 characters"
+		exit 1
+	fi
+	[ -z "$pass" ] && echo "warning: an open access point: anyone in range can join and reach the board"
+	if ! ap_up "$ssid" "$pass" "$ch"; then
+		pass=
+		echo "the access point did not start: $(cat $L/wifi_ap)"
+		exit 1
+	fi
+	echo "access point: $(cat $L/wifi_ap); the board is 192.168.4.1"
+	remember $APCONF "$ssid" "$pass" "$ch"
+	pass=
+	;;
+ap-off)
+	ap_down
+	echo off > $L/wifi_ap
+	echo "access point: off"
+	;;
+off)
+	[ -f /tmp/udhcpc.pid ] && kill "$(cat /tmp/udhcpc.pid)" 2>/dev/null
+	ip -4 addr flush dev eth0 2>/dev/null
+	ap_down
+	echo off > $L/wifi
+	echo "wifi: off"
+	;;
+forget)
+	rm -f $CONF $EAPCONF && sync && echo "forgot the saved network"
+	;;
+forget-ap)
+	rm -f $APCONF && sync && echo "forgot the saved access point"
+	;;
+share)
+	case "$2" in
+	on)
+		: > $SHARECONF && sync
+		if ap_on; then
+			share_up || { rm -f $SHARECONF; sync; echo "sharing failed (nft)"; exit 1; }
+			dhcpd	# devices get the board as router and DNS at their next lease
+			echo "sharing: on (devices already joined get it when they rejoin)"
+		else
+			echo "sharing: on, from the next access point (beat-wifi ap)"
+		fi
+		[ -s /tmp/resolv.conf ] || echo "note: no internet yet (beat-wifi connect): DNS is relayed once there is"
+		;;
+	off)
+		rm -f $SHARECONF && sync
+		share_down
+		ap_on && dhcpd
+		echo "sharing: off"
+		;;
+	*)
+		[ -f /tmp/sharing ] && echo "sharing: on" || echo "sharing: off"
+		;;
+	esac
+	;;
+share-dns)	# udhcpc.script: a new name server
+	[ -f /tmp/sharing ] && share_up
+	;;
+*)
+	sed -n '2,19s/^# \{0,1\}//p' "$0"
+	exit 1
+	;;
+esac

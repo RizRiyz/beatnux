@@ -1,0 +1,12 @@
+#!/bin/sh
+# beat-clock: the board has no clock that runs while it is off, and HTTPS needs
+# the date to check certificates.  Set it from the Date header of one plain
+# HTTP request to kernel.org (an approved server; the header is not signed,
+# so this is as trustworthy as plain NTP).  The DHCP script runs it once.
+d=$(curl -sI -m 10 http://cdn.kernel.org/ | sed -n 's/^[Dd]ate: [A-Za-z]*, \([^\r]*\) GMT.*/\1/p')
+if [ -n "$d" ] && date -u -D '%d %b %Y %H:%M:%S' -s "$d" >/dev/null; then
+	: > /tmp/clock-set
+	exit 0
+fi
+echo "beat-clock: no date from kernel.org" >&2
+exit 1

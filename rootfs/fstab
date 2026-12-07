@@ -1,0 +1,5 @@
+# Beatnux: init mounts these with one "mount -a" (/dev is the kernel's devtmpfs)
+proc	/proc		proc	defaults	0 0
+sys	/sys		sysfs	defaults	0 0
+devpts	/dev/pts	devpts	defaults	0 0
+tmp	/tmp		tmpfs	defaults	0 0

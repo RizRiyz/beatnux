@@ -1,0 +1,19 @@
+#!/bin/sh
+# beat-install sd: put Beatnux's root on the SD card (/sd/beat-linux/root.img,
+# a copy of the flash root) with an empty data disk (data.img, /data) if there
+# is none.  Hart 0 does the copy; the card's copy is used from the next boot on.
+# Run it again after flashing a new root: it replaces the card's copy.
+I=/sys/bus/platform/devices/50e00000.beat-link/install
+case "$1" in
+sd) ;;
+*) echo "usage: beat-install sd"; exit 1 ;;
+esac
+echo sd > $I || exit 1
+while :; do
+	s=$(cat $I)
+	case "$s" in
+	running*) sleep 1 ;;
+	done*) echo "installed on the SD card ($s); reboot to use it"; exit 0 ;;
+	*) echo "install failed: $s"; exit 1 ;;
+	esac
+done

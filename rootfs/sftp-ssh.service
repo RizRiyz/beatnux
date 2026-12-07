@@ -1,0 +1,3 @@
+# mDNS-SD: SFTP over SSH on this board (mdnsd)
+type _sftp-ssh._tcp
+port 22
