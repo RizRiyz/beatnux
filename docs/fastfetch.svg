@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="701" height="477" viewBox="0 0 701 477">
+<defs><linearGradient id="bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d333b"/><stop offset="1" stop-color="#22272e"/></linearGradient><clipPath id="win"><rect width="701" height="477" rx="12"/></clipPath></defs>
+<g clip-path="url(#win)"><rect width="701" height="477" fill="#0d1117"/>
+<rect width="701" height="38" fill="url(#bar)"/><rect y="37" width="701" height="1" fill="#30363d"/>
+<circle cx="22" cy="19" r="6.5" fill="#ff5f57"/><circle cx="44" cy="19" r="6.5" fill="#febc2e"/><circle cx="66" cy="19" r="6.5" fill="#28c840"/>
+<text x="350.5" y="24" text-anchor="middle" fill="#8b949e" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13">root@beatnux: ~ (serial console)</text></g>
+<rect x="0.5" y="0.5" width="700" height="476" rx="12" fill="none" stroke="#30363d"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15">
+<text x="22.0" y="60" fill="#3fb950" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">beatnux</text>
+<text x="85.0" y="60" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="94.0" y="60" fill="#58a6ff" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">~</text>
+<text x="103.0" y="60" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="121.0" y="60" fill="#e6edf3" textLength="81.0" lengthAdjust="spacingAndGlyphs">fastfetch</text>
+<text x="94.0" y="102" fill="#8b949e" font-weight="700" textLength="45.0" lengthAdjust="spacingAndGlyphs">#####</text>
+<text x="247.0" y="102" fill="#e3b341" font-weight="700" textLength="36.0" lengthAdjust="spacingAndGlyphs">root</text>
+<text x="283.0" y="102" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">@</text>
+<text x="292.0" y="102" fill="#e3b341" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">beatnux</text>
+<text x="85.0" y="123" fill="#8b949e" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">#######</text>
+<text x="247.0" y="123" fill="#e6edf3" textLength="108.0" lengthAdjust="spacingAndGlyphs">------------</text>
+<text x="85.0" y="144" fill="#8b949e" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="103.0" y="144" fill="#f0f6fc" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">O</text>
+<text x="112.0" y="144" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="121.0" y="144" fill="#f0f6fc" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">O</text>
+<text x="130.0" y="144" fill="#8b949e" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="247.0" y="144" fill="#e6edf3" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">OS</text>
+<text x="265.0" y="144" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="283.0" y="144" fill="#e6edf3" textLength="63.0" lengthAdjust="spacingAndGlyphs">Beatnux</text>
+<text x="355.0" y="144" fill="#e6edf3" textLength="63.0" lengthAdjust="spacingAndGlyphs">riscv32</text>
+<text x="85.0" y="165" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="94.0" y="165" fill="#e3b341" font-weight="700" textLength="45.0" lengthAdjust="spacingAndGlyphs">#####</text>
+<text x="139.0" y="165" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="247.0" y="165" fill="#e6edf3" font-weight="700" textLength="36.0" lengthAdjust="spacingAndGlyphs">Host</text>
+<text x="283.0" y="165" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="301.0" y="165" fill="#e6edf3" textLength="81.0" lengthAdjust="spacingAndGlyphs">ESP32-S31</text>
+<text x="391.0" y="165" fill="#e6edf3" textLength="45.0" lengthAdjust="spacingAndGlyphs">board</text>
+<text x="67.0" y="186" fill="#8b949e" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="85.0" y="186" fill="#f0f6fc" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="103.0" y="186" fill="#e3b341" font-weight="700" textLength="27.0" lengthAdjust="spacingAndGlyphs">###</text>
+<text x="130.0" y="186" fill="#f0f6fc" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="148.0" y="186" fill="#8b949e" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="247.0" y="186" fill="#e6edf3" font-weight="700" textLength="54.0" lengthAdjust="spacingAndGlyphs">Kernel</text>
+<text x="301.0" y="186" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="319.0" y="186" fill="#e6edf3" textLength="45.0" lengthAdjust="spacingAndGlyphs">Linux</text>
+<text x="373.0" y="186" fill="#e6edf3" textLength="54.0" lengthAdjust="spacingAndGlyphs">7.3.8+</text>
+<text x="58.0" y="207" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="67.0" y="207" fill="#f0f6fc" font-weight="700" textLength="90.0" lengthAdjust="spacingAndGlyphs">##########</text>
+<text x="157.0" y="207" fill="#8b949e" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="247.0" y="207" fill="#e6edf3" font-weight="700" textLength="54.0" lengthAdjust="spacingAndGlyphs">Uptime</text>
+<text x="301.0" y="207" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="319.0" y="207" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">7</text>
+<text x="337.0" y="207" fill="#e6edf3" textLength="36.0" lengthAdjust="spacingAndGlyphs">mins</text>
+<text x="49.0" y="228" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="58.0" y="228" fill="#f0f6fc" font-weight="700" textLength="108.0" lengthAdjust="spacingAndGlyphs">############</text>
+<text x="166.0" y="228" fill="#8b949e" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="247.0" y="228" fill="#e6edf3" font-weight="700" textLength="45.0" lengthAdjust="spacingAndGlyphs">Shell</text>
+<text x="292.0" y="228" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="310.0" y="228" fill="#e6edf3" textLength="18.0" lengthAdjust="spacingAndGlyphs">sh</text>
+<text x="49.0" y="249" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="58.0" y="249" fill="#f0f6fc" font-weight="700" textLength="108.0" lengthAdjust="spacingAndGlyphs">############</text>
+<text x="166.0" y="249" fill="#8b949e" font-weight="700" textLength="27.0" lengthAdjust="spacingAndGlyphs">###</text>
+<text x="247.0" y="249" fill="#e6edf3" font-weight="700" textLength="72.0" lengthAdjust="spacingAndGlyphs">Terminal</text>
+<text x="319.0" y="249" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="337.0" y="249" fill="#e6edf3" textLength="81.0" lengthAdjust="spacingAndGlyphs">/dev/hvc0</text>
+<text x="40.0" y="270" fill="#e3b341" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="58.0" y="270" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="67.0" y="270" fill="#f0f6fc" font-weight="700" textLength="99.0" lengthAdjust="spacingAndGlyphs">###########</text>
+<text x="166.0" y="270" fill="#8b949e" font-weight="700" textLength="18.0" lengthAdjust="spacingAndGlyphs">##</text>
+<text x="184.0" y="270" fill="#e3b341" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="247.0" y="270" fill="#e6edf3" font-weight="700" textLength="27.0" lengthAdjust="spacingAndGlyphs">CPU</text>
+<text x="274.0" y="270" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="292.0" y="270" fill="#e6edf3" textLength="72.0" lengthAdjust="spacingAndGlyphs">esp32s31</text>
+<text x="22.0" y="291" fill="#e3b341" font-weight="700" textLength="54.0" lengthAdjust="spacingAndGlyphs">######</text>
+<text x="76.0" y="291" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="85.0" y="291" fill="#f0f6fc" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">#######</text>
+<text x="148.0" y="291" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="157.0" y="291" fill="#e3b341" font-weight="700" textLength="54.0" lengthAdjust="spacingAndGlyphs">######</text>
+<text x="247.0" y="291" fill="#e6edf3" font-weight="700" textLength="54.0" lengthAdjust="spacingAndGlyphs">Memory</text>
+<text x="301.0" y="291" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="319.0" y="291" fill="#e6edf3" textLength="36.0" lengthAdjust="spacingAndGlyphs">5.48</text>
+<text x="364.0" y="291" fill="#e6edf3" textLength="27.0" lengthAdjust="spacingAndGlyphs">MiB</text>
+<text x="400.0" y="291" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">/</text>
+<text x="418.0" y="291" fill="#e6edf3" textLength="45.0" lengthAdjust="spacingAndGlyphs">11.46</text>
+<text x="472.0" y="291" fill="#e6edf3" textLength="27.0" lengthAdjust="spacingAndGlyphs">MiB</text>
+<text x="508.0" y="291" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">(</text>
+<text x="517.0" y="291" fill="#3fb950" textLength="27.0" lengthAdjust="spacingAndGlyphs">48%</text>
+<text x="544.0" y="291" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">)</text>
+<text x="22.0" y="312" fill="#e3b341" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">#######</text>
+<text x="85.0" y="312" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="94.0" y="312" fill="#f0f6fc" font-weight="700" textLength="45.0" lengthAdjust="spacingAndGlyphs">#####</text>
+<text x="139.0" y="312" fill="#8b949e" font-weight="700" textLength="9.0" lengthAdjust="spacingAndGlyphs">#</text>
+<text x="148.0" y="312" fill="#e3b341" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">#######</text>
+<text x="247.0" y="312" fill="#e6edf3" font-weight="700" textLength="36.0" lengthAdjust="spacingAndGlyphs">Swap</text>
+<text x="283.0" y="312" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="301.0" y="312" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">0</text>
+<text x="319.0" y="312" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">B</text>
+<text x="337.0" y="312" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">/</text>
+<text x="355.0" y="312" fill="#e6edf3" textLength="36.0" lengthAdjust="spacingAndGlyphs">5.73</text>
+<text x="400.0" y="312" fill="#e6edf3" textLength="27.0" lengthAdjust="spacingAndGlyphs">MiB</text>
+<text x="436.0" y="312" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">(</text>
+<text x="445.0" y="312" fill="#3fb950" textLength="18.0" lengthAdjust="spacingAndGlyphs">0%</text>
+<text x="463.0" y="312" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">)</text>
+<text x="40.0" y="333" fill="#e3b341" font-weight="700" textLength="45.0" lengthAdjust="spacingAndGlyphs">#####</text>
+<text x="85.0" y="333" fill="#8b949e" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">#######</text>
+<text x="148.0" y="333" fill="#e3b341" font-weight="700" textLength="45.0" lengthAdjust="spacingAndGlyphs">#####</text>
+<text x="247.0" y="333" fill="#e6edf3" font-weight="700" textLength="36.0" lengthAdjust="spacingAndGlyphs">Disk</text>
+<text x="292.0" y="333" fill="#e6edf3" font-weight="700" textLength="27.0" lengthAdjust="spacingAndGlyphs">(/)</text>
+<text x="319.0" y="333" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="337.0" y="333" fill="#e6edf3" textLength="45.0" lengthAdjust="spacingAndGlyphs">52.00</text>
+<text x="391.0" y="333" fill="#e6edf3" textLength="27.0" lengthAdjust="spacingAndGlyphs">KiB</text>
+<text x="427.0" y="333" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">/</text>
+<text x="445.0" y="333" fill="#e6edf3" textLength="36.0" lengthAdjust="spacingAndGlyphs">1.18</text>
+<text x="490.0" y="333" fill="#e6edf3" textLength="27.0" lengthAdjust="spacingAndGlyphs">MiB</text>
+<text x="526.0" y="333" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">(</text>
+<text x="535.0" y="333" fill="#3fb950" textLength="18.0" lengthAdjust="spacingAndGlyphs">4%</text>
+<text x="553.0" y="333" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">)</text>
+<text x="571.0" y="333" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">-</text>
+<text x="589.0" y="333" fill="#e6edf3" textLength="63.0" lengthAdjust="spacingAndGlyphs">overlay</text>
+<text x="247.0" y="354" fill="#e6edf3" font-weight="700" textLength="36.0" lengthAdjust="spacingAndGlyphs">Disk</text>
+<text x="292.0" y="354" fill="#e6edf3" font-weight="700" textLength="63.0" lengthAdjust="spacingAndGlyphs">(/data)</text>
+<text x="355.0" y="354" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="373.0" y="354" fill="#e6edf3" textLength="45.0" lengthAdjust="spacingAndGlyphs">95.00</text>
+<text x="427.0" y="354" fill="#e6edf3" textLength="27.0" lengthAdjust="spacingAndGlyphs">KiB</text>
+<text x="463.0" y="354" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">/</text>
+<text x="481.0" y="354" fill="#e6edf3" textLength="45.0" lengthAdjust="spacingAndGlyphs">54.72</text>
+<text x="535.0" y="354" fill="#e6edf3" textLength="27.0" lengthAdjust="spacingAndGlyphs">MiB</text>
+<text x="571.0" y="354" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">(</text>
+<text x="580.0" y="354" fill="#3fb950" textLength="18.0" lengthAdjust="spacingAndGlyphs">0%</text>
+<text x="598.0" y="354" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">)</text>
+<text x="616.0" y="354" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">-</text>
+<text x="634.0" y="354" fill="#e6edf3" textLength="36.0" lengthAdjust="spacingAndGlyphs">ext4</text>
+<text x="247.0" y="375" fill="#e6edf3" font-weight="700" textLength="54.0" lengthAdjust="spacingAndGlyphs">Locale</text>
+<text x="301.0" y="375" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="319.0" y="375" fill="#e6edf3" textLength="9.0" lengthAdjust="spacingAndGlyphs">C</text>
+<rect x="247.0" y="402" width="27.0" height="21" fill="#484f58"/>
+<rect x="274.0" y="402" width="27.0" height="21" fill="#ff7b72"/>
+<rect x="301.0" y="402" width="27.0" height="21" fill="#3fb950"/>
+<rect x="328.0" y="402" width="27.0" height="21" fill="#e3b341"/>
+<rect x="355.0" y="402" width="27.0" height="21" fill="#58a6ff"/>
+<rect x="382.0" y="402" width="27.0" height="21" fill="#bc8cff"/>
+<rect x="409.0" y="402" width="27.0" height="21" fill="#39c5cf"/>
+<rect x="436.0" y="402" width="27.0" height="21" fill="#d0d7de"/>
+<rect x="247.0" y="423" width="27.0" height="21" fill="#8b949e"/>
+<rect x="274.0" y="423" width="27.0" height="21" fill="#ffa198"/>
+<rect x="301.0" y="423" width="27.0" height="21" fill="#56d364"/>
+<rect x="328.0" y="423" width="27.0" height="21" fill="#f2cc60"/>
+<rect x="355.0" y="423" width="27.0" height="21" fill="#79c0ff"/>
+<rect x="382.0" y="423" width="27.0" height="21" fill="#d2a8ff"/>
+<rect x="409.0" y="423" width="27.0" height="21" fill="#56d4dd"/>
+<rect x="436.0" y="423" width="27.0" height="21" fill="#f0f6fc"/>
+</g></svg>
