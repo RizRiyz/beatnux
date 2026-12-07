@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Beatnux: hart 1 of the ESP32-S31.
+
+config PLATFORM_BEAT
+	bool
+	default y
+	select FW_NO_MSTATUSH

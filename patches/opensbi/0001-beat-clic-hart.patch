@@ -1,0 +1,271 @@
+diff --git a/firmware/Kconfig b/firmware/Kconfig
+index c1fee19..5cc5c7d 100644
+--- a/firmware/Kconfig
++++ b/firmware/Kconfig
+@@ -26,3 +26,9 @@ config STACK_PROTECTOR_ALL
+ 	  Like -fstack-protector except that all functions are protected.
+ 
+ endmenu
++
++config FW_NO_MSTATUSH
++	bool
++	default n
++	help
++	  The RV32 hart has no mstatush CSR (selected by the platform).
+diff --git a/firmware/fw_base.S b/firmware/fw_base.S
+index 0c5c65c..ab66343 100644
+--- a/firmware/fw_base.S
++++ b/firmware/fw_base.S
+@@ -32,7 +32,9 @@
+ .endm
+ 
+ .macro CLEAR_MDT tmp
+-#if __riscv_xlen == 32
++#if __riscv_xlen == 32 && defined(CONFIG_FW_NO_MSTATUSH)
++	/* no mstatush CSR: MDT does not exist either */
++#elif __riscv_xlen == 32
+ 	li 	\tmp, MSTATUSH_MDT
+ 	csrc	CSR_MSTATUSH, \tmp
+ #else
+@@ -735,7 +737,7 @@ memcmp:
+ .endm
+ 
+ 	.section .entry, "ax", %progbits
+-	.align 3
++	.align 6
+ 	.globl _trap_handler
+ _trap_handler:
+ 	TRAP_SAVE_AND_SETUP_SP_T0
+@@ -757,7 +759,7 @@ _trap_handler:
+ 	mret
+ 
+ 	.section .entry, "ax", %progbits
+-	.align 3
++	.align 6
+ 	.globl _trap_handler_hyp
+ _trap_handler_hyp:
+ 	TRAP_SAVE_AND_SETUP_SP_T0
+diff --git a/include/sbi/sbi_timer.h b/include/sbi/sbi_timer.h
+index 2a04092..ac775fe 100644
+--- a/include/sbi/sbi_timer.h
++++ b/include/sbi/sbi_timer.h
+@@ -175,6 +175,12 @@ void sbi_timer_event_stop(struct sbi_timer_event *ev);
+ /** Start supervisor timer event on current HART */
+ void sbi_timer_smode_event_start(u64 next_event);
+ 
++/** Raise the S timer interrupt: 0 = delivered, else retry after these ticks */
++u64 sbi_timer_smode_raise(void);
++
++/** Lower the S timer interrupt */
++void sbi_timer_smode_lower(void);
++
+ /** Process timer event for current HART */
+ void sbi_timer_process(void);
+ 
+diff --git a/include/sbi/sbi_tlb.h b/include/sbi/sbi_tlb.h
+index 3936e85..e02a033 100644
+--- a/include/sbi/sbi_tlb.h
++++ b/include/sbi/sbi_tlb.h
+@@ -60,4 +60,7 @@ int sbi_tlb_request(ulong hmask, ulong hbase, struct sbi_tlb_info *tinfo);
+ 
+ int sbi_tlb_init(struct sbi_scratch *scratch, bool cold_boot);
+ 
++/** Local instruction fence (overridable by the platform) */
++void sbi_hart_fence_i(void);
++
+ #endif
+diff --git a/lib/sbi/sbi_expected_trap.S b/lib/sbi/sbi_expected_trap.S
+index f85a008..12957ba 100644
+--- a/lib/sbi/sbi_expected_trap.S
++++ b/lib/sbi/sbi_expected_trap.S
+@@ -19,13 +19,15 @@
+ 	 * A4 <- temporary
+ 	 */
+ 
+-	.align 3
++	.align 6
+ 	.global __sbi_expected_trap
+ __sbi_expected_trap:
+ 	/* Without H-extension so, MTVAL2 and MTINST CSRs and GVA not available */
+ 	li	a4, MSTATUS_MPRV
+ 	csrc	CSR_MSTATUS, a4
+ 	csrr	a4, CSR_MCAUSE
++	slli	a4, a4, __riscv_xlen - 12
++	srli	a4, a4, __riscv_xlen - 12
+ 	REG_S	a4, SBI_TRAP_INFO_OFFSET(cause)(a3)
+ 	csrr	a4, CSR_MTVAL
+ 	REG_S	a4, SBI_TRAP_INFO_OFFSET(tval)(a3)
+@@ -37,13 +39,15 @@ __sbi_expected_trap:
+ 	csrw	CSR_MEPC, a4
+ 	mret
+ 
+-	.align 3
++	.align 6
+ 	.global __sbi_expected_trap_hext
+ __sbi_expected_trap_hext:
+ 	/* With H-extension so, MTVAL2 and MTINST CSRs and GVA available */
+ 	li	a4, MSTATUS_MPRV
+ 	csrc	CSR_MSTATUS, a4
+ 	csrr	a4, CSR_MCAUSE
++	slli	a4, a4, __riscv_xlen - 12
++	srli	a4, a4, __riscv_xlen - 12
+ 	REG_S	a4, SBI_TRAP_INFO_OFFSET(cause)(a3)
+ 	csrr	a4, CSR_MTVAL
+ 	REG_S	a4, SBI_TRAP_INFO_OFFSET(tval)(a3)
+diff --git a/lib/sbi/sbi_hart.c b/lib/sbi/sbi_hart.c
+index 2171381..c1dabb5 100644
+--- a/lib/sbi/sbi_hart.c
++++ b/lib/sbi/sbi_hart.c
+@@ -836,9 +836,12 @@ sbi_hart_switch_mode(unsigned long arg0, unsigned long arg1,
+ 			csr_write(CSR_VSIE, 0);
+ 			csr_write(CSR_VSATP, 0);
+ 		} else {
++			struct sbi_trap_info trap = { 0 };
++
+ 			csr_write(CSR_STVEC, next_addr);
+ 			csr_write(CSR_SSCRATCH, 0);
+-			csr_write(CSR_SIE, 0);
++			/* CLIC-only harts have no sie */
++			csr_write_allowed(CSR_SIE, &trap, 0);
+ 			csr_write(CSR_SATP, 0);
+ 		}
+ 	} else if (next_mode == PRV_U) {
+diff --git a/lib/sbi/sbi_timer.c b/lib/sbi/sbi_timer.c
+index 4d737d2..90e1f09 100644
+--- a/lib/sbi/sbi_timer.c
++++ b/lib/sbi/sbi_timer.c
+@@ -191,7 +191,9 @@ static void __sbi_timer_event_start(struct timer_state *tstate,
+ 	ev->hart_index = current_hartindex();
+ 	ev->time_stamp = next_event;
+ 	if (next_ev)
+-		sbi_list_add(&ev->head, &next_ev->head);
++		/* before next_ev: sbi_list_add() would put it after, so an event
++		 * due sooner than the first one waited for that one */
++		sbi_list_add_tail(&ev->head, &next_ev->head);
+ 	else
+ 		sbi_list_add_tail(&ev->head, &tstate->event_list);
+ }
+@@ -248,22 +250,46 @@ void sbi_timer_event_stop(struct sbi_timer_event *ev)
+ 	}
+ }
+ 
++/*
++ * Raise or lower the supervisor timer interrupt.  Harts whose mip.STIP is
++ * not writable override these: raise returns 0 once delivered, or the
++ * number of timer ticks after which to try again.
++ */
++u64 __attribute__((weak)) sbi_timer_smode_raise(void)
++{
++	csr_set(CSR_MIP, MIP_STIP);
++	return 0;
++}
++
++void __attribute__((weak)) sbi_timer_smode_lower(void)
++{
++	csr_clear(CSR_MIP, MIP_STIP);
++}
++
+ static void sbi_timer_smode_event_callback(struct sbi_timer_event *ev,
+ 					   struct sbi_timer_event_restart *restart)
+ {
++	u64 retry;
++
+ 	/*
+ 	 * If sstc extension is available, supervisor can receive the timer
+ 	 * directly without M-mode come in between. This function should
+ 	 * only invoked if M-mode programs the timer for its own purpose.
+ 	 */
+-	if (!sbi_hart_has_extension(sbi_scratch_thishart_ptr(), SBI_HART_EXT_SSTC))
+-		csr_set(CSR_MIP, MIP_STIP);
++	if (sbi_hart_has_extension(sbi_scratch_thishart_ptr(), SBI_HART_EXT_SSTC))
++		return;
++
++	retry = sbi_timer_smode_raise();
++	if (retry) {
++		restart->required = true;
++		restart->next_event = sbi_timer_value() + retry;
++	}
+ }
+ 
+ static void sbi_timer_smode_event_cleanup(struct sbi_timer_event *ev)
+ {
+ 	if (!sbi_hart_has_extension(sbi_scratch_thishart_ptr(), SBI_HART_EXT_SSTC))
+-		csr_clear(CSR_MIP, MIP_STIP);
++		sbi_timer_smode_lower();
+ }
+ 
+ void sbi_timer_smode_event_start(u64 next_event)
+@@ -280,7 +306,7 @@ void sbi_timer_smode_event_start(u64 next_event)
+ 	if (sbi_hart_has_extension(sbi_scratch_thishart_ptr(), SBI_HART_EXT_SSTC)) {
+ 		csr_write64(CSR_STIMECMP, next_event);
+ 	} else {
+-		csr_clear(CSR_MIP, MIP_STIP);
++		sbi_timer_smode_lower();
+ 		sbi_timer_event_start(&tstate->smode_ev, next_event);
+ 	}
+ }
+@@ -312,7 +338,7 @@ void sbi_timer_process(void)
+ 	}
+ 
+ 	while (!sbi_list_empty(&restart_list)) {
+-		ev = sbi_list_first_entry(&tstate->event_list, struct sbi_timer_event, head);
++		ev = sbi_list_first_entry(&restart_list, struct sbi_timer_event, head);
+ 		sbi_list_del(&ev->head);
+ 		__sbi_timer_event_start(tstate, ev, ev->time_stamp);
+ 	}
+diff --git a/lib/sbi/sbi_tlb.c b/lib/sbi/sbi_tlb.c
+index ada60c3..4b45b32 100644
+--- a/lib/sbi/sbi_tlb.c
++++ b/lib/sbi/sbi_tlb.c
+@@ -169,11 +169,20 @@ static void sbi_tlb_local_sfence_vma_asid(struct sbi_tlb_info *tinfo)
+ 	}
+ }
+ 
++/*
++ * Make this hart's instruction fetch see earlier stores.  Harts whose
++ * fence.i does not reach the instruction cache override this.
++ */
++void __attribute__((weak)) sbi_hart_fence_i(void)
++{
++	__asm__ __volatile("fence.i");
++}
++
+ static void sbi_tlb_local_fence_i(struct sbi_tlb_info *tinfo)
+ {
+ 	sbi_pmu_ctr_incr_fw(SBI_PMU_FW_FENCE_I_RECVD);
+ 
+-	__asm__ __volatile("fence.i");
++	sbi_hart_fence_i();
+ }
+ 
+ static void tlb_entry_local_process(struct sbi_tlb_info *data)
+diff --git a/lib/sbi/sbi_trap.c b/lib/sbi/sbi_trap.c
+index 1e55b88..f458032 100644
+--- a/lib/sbi/sbi_trap.c
++++ b/lib/sbi/sbi_trap.c
+@@ -248,6 +248,9 @@ static int sbi_trap_nonaia_irq(unsigned long irq)
+ 			sbi_pmu_ovf_irq();
+ 			return 0;
+ 		}
++		/* CLIC: ids 16 and up are the external interrupt lines */
++		if (irq >= 16)
++			return sbi_irqchip_process();
+ 		return SBI_ENOENT;
+ 	}
+ 
+@@ -309,7 +312,14 @@ struct sbi_trap_context *sbi_trap_handler(struct sbi_trap_context *tcntx)
+ 	struct sbi_scratch *scratch = sbi_scratch_thishart_ptr();
+ 	const struct sbi_trap_info *trap = &tcntx->trap;
+ 	struct sbi_trap_regs *regs = &tcntx->regs;
+-	ulong mcause = tcntx->trap.cause;
++	ulong mcause;
++
++	/*
++	 * CLIC harts mirror mpp, mpie and mpil into mcause; keep the
++	 * interrupt flag and the cause code only.
++	 */
++	tcntx->trap.cause &= MCAUSE_IRQ_MASK | 0xfffUL;
++	mcause = tcntx->trap.cause;
+ 
+ 	/* Update trap context pointer */
+ 	tcntx->prev_context = sbi_trap_get_context(scratch);
