@@ -1,0 +1,62 @@
+CONFIG_IDF_TARGET="esp32s31"
+# Hart 1 belongs to Linux: ESP-IDF runs on hart 0 only.
+CONFIG_FREERTOS_UNICORE=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+# PSRAM is mapped, but not in ESP-IDF's heap: it is Linux's memory.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MEMMAP=y
+# PSRAM at 200 MHz: Linux runs from PSRAM, so every instruction-cache miss waits
+# on it (boot 2.61 -> 2.20 s, a context switch -29%).  200 MHz can corrupt
+# PSRAM while the CPU clock switches (power management); this hart 0 never
+# switches it (CONFIG_PM_ENABLE is off).
+# Checked: 150 x 4 MB pattern passes under hart 0 load, 0 errors.
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_MEMTEST=n
+# A fixed CPU clock (no frequency switching under Linux's feet).
+CONFIG_PM_ENABLE=n
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# the keyboard driver (components/board) feeds a task watchdog user
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+# SD images: their cluster runs are looked up once (virtio.c), then read by sector
+CONFIG_FATFS_USE_FASTSEEK=y
+# Quiet boot: the serial line runs at 115200 baud, ~90 ms per KB of log
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
+# Wi-Fi (net.c): hart 0 stores nothing (no password in the flash unless Linux saves one)
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
+# Flash writes while Linux runs (the flash data disk): the flash chip (XMC-D) pauses an
+# erase/program when the cache reads, so ESP-IDF keeps the cache on; without this a write
+# suspends the cache both harts share and hart 1 locks up (CPU_LOCKUP_RESET, measured)
+CONFIG_SPI_FLASH_AUTO_SUSPEND=y
+# Bluetooth (bt.c): the controller only, Classic + LE, over VHCI; Linux is the host
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BTDM=y
+CONFIG_BT_CTRL_HCI_INTERFACE_USE_RAM=y
+# The board as a USB keyboard (hid.c, components/board/usbkbd.c): one HID interface, the names a computer shows
+CONFIG_TINYUSB_HID_COUNT=1
+CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="Beatnux"
+CONFIG_TINYUSB_DESC_PRODUCT_STRING="Beatnux Keyboard"
+
+# boot time: no SHA-256 check of the app (1.7 MB, ~0.23 s measured) at any reset.
+# One app slot: a check could only refuse a broken app, not fall back.
+CONFIG_BOOTLOADER_SKIP_VALIDATE_ALWAYS=y
+
+# USB host (usbh.c, beat-usb): the board can't power the port, so devices come
+# through a powered hub: hubs on.  Config descriptors of composite devices
+# (keyboard + media keys + mouse) pass 256 bytes.
+CONFIG_USB_HOST_HUBS_SUPPORTED=y
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
+
+# The panic handler in IRAM: it can report while the flash cache is off.  A
+# build with USB host locked hart 0 up at boot on some code layouts (rst 0x1a,
+# the panic handler itself could not be fetched from flash); with
+# this, a fault in that window prints a backtrace instead.
+CONFIG_ESP_PANIC_HANDLER_IRAM=y

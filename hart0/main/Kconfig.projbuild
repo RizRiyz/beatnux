@@ -1,0 +1,8 @@
+menu "Beatnux hart 0"
+
+    # components/board builds its USB keyboard driver (usbkbd.c) only with this
+    config BEAT_USB_KEYBOARD
+        bool "The board as a USB keyboard for Linux (beat-hid), on the chip's own USB port (switch S1 on ED)"
+        default y
+
+endmenu

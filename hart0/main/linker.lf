@@ -1,0 +1,16 @@
+# beat-hart0's placements (ESP-IDF itself is used as it is).
+#
+# The interrupt entry (FreeRTOS portasm.S) saves a task's hardware-loop
+# registers when the task used them (the S31's memcpy and memset do), and for
+# that calls pxPortGetCoprocArea, which ESP-IDF leaves in flash.  An interrupt
+# during a flash operation (the cache off: Linux's raw flash, flash.c) then
+# fetched it from flash: hart 0 locked up (rst 0x1a CPU_LOCKUP_RESET, PC in
+# pxPortGetCoprocArea, half the boots of one build).  Code and its
+# constants to internal RAM; pxPortUpdateCoprocOwner too (a task's first FPU
+# instruction calls it from the exception handler, which may come in the same
+# window).
+[mapping:beat_freertos_coproc]
+archive: libfreertos.a
+entries:
+    port:pxPortGetCoprocArea (noflash)
+    port:pxPortUpdateCoprocOwner (noflash)

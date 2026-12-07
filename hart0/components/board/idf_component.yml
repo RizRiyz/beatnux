@@ -1,0 +1,5 @@
+dependencies:
+  espressif/esp_lcd_ili9341: "^2.0.0"
+  espressif/led_strip: "^3.0.0"
+  joltwallet/littlefs: "*"
+  espressif/esp_tinyusb: "3.0.1"  # the USB keyboard (switch S1 on ED); only built with CONFIG_BEAT_USB_KEYBOARD

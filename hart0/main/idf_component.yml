@@ -1,0 +1,6 @@
+## beat-hart0's own components (the board drivers' own are in components/board).
+## USB host (beat-usb): the host library, keyboards/mice (HID) and sticks (MSC).
+dependencies:
+  espressif/usb: "^1.6.1"
+  espressif/usb_host_hid: "^1.2.1"
+  espressif/usb_host_msc: "^1.3.1"
