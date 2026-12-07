@@ -1,0 +1,31 @@
+# private notes, and the test board's MAC address (tools/flash.py)
+/PLAN.md
+/.beat-board
+
+# downloads and upstream trees (fetched or unpacked, see README)
+/dl/
+/linux/
+/opensbi/
+# an old export of the kernel changes: kernel/ and scripts/patch-linux-m1.py are the sources
+patches/linux/
+
+# build output
+/build/
+hart0/build/
+hart0/managed_components/
+hart0/.cache/
+hart0/sdkconfig
+hart0/sdkconfig.old
+probe/*.bin
+probe/*.elf
+probe/xip/chain.c
+probe/xip/chain.o
+probe/xip/chain.elf
+probe/xip/chain.bin
+probe/xip/xipbench
+
+# editors and the OS
+.DS_Store
+__pycache__/
+*.pyc
+*.swp
