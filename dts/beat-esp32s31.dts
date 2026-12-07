@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Beatnux on the ESP32-S31 board (ESP32-S31): Linux runs on hart 1.
+ * Hart 0 runs ESP-IDF and owns the devices.  Addresses match
+ * hart0/main/beat_layout.h.
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "beatnux,esp32s31-board", "espressif,esp32s31";
+	model = "ESP32-S31 board";
+
+	chosen {
+		bootargs = "console=tty0 console=hvc0 quiet root=/dev/vda ro init=/init";	/* every line on the serial console costs ~10 ms at 115200 */
+		/* 64 bytes that hart 0 fills from the chip's TRNG, then renames to rng-seed
+		 * (hart0/main/main.c): Linux's random pool is ready at boot.  Left as it is
+		 * (an older hart 0), the kernel does not know the name and ignores it. */
+		beat,rng-seed-slot = "beat-linux rng seed slot: hart 0 fills it from the chip's TRNG.";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <320000000>;	/* time CSR = CPU cycles */
+
+		cpu@1 {
+			device_type = "cpu";
+			reg = <1>;
+			compatible = "espressif,esp32s31-hart", "riscv";
+			riscv,isa-base = "rv32i";
+			riscv,isa-extensions = "i", "m", "a", "c", "zicntr",
+					       "zicsr", "zifencei", "zba", "zbb", "zbs";
+			mmu-type = "riscv,sv32";
+
+			cpu1_intc: interrupt-controller {
+				#interrupt-cells = <1>;
+				compatible = "riscv,cpu-intc";
+				interrupt-controller;
+			};
+		};
+	};
+
+	memory@50000000 {
+		device_type = "memory";
+		reg = <0x50000000 0x01000000>;		/* 16 MB PSRAM */
+	};
+
+	/* hart 0 serves the screen and keyboard (include/beat_link.h) */
+	beat_link: beat-link@50e00000 {
+		compatible = "beatnux,beat-link";
+		reg = <0x50e00000 0x00040000>,		/* the shared pool (256 KiB) */
+		      <0x20586018 0x4>;			/* doorbell to hart 0 */
+		interrupts-extended = <&cpu1_intc 9>;	/* hart 0's doorbell (via OpenSBI) */
+		interrupt-controller;			/* of the virtio devices below */
+		#interrupt-cells = <1>;
+	};
+
+	/*
+	 * virtio-mmio windows: OpenSBI emulates the registers, hart 0 is the
+	 * device (include/beat_link.h).  vda: root, vdb: data.
+	 */
+	virtio@51000000 {
+		compatible = "virtio,mmio";
+		reg = <0x51000000 0x200>;
+		interrupts-extended = <&beat_link 0>;
+	};
+
+	virtio@51000200 {
+		compatible = "virtio,mmio";
+		reg = <0x51000200 0x200>;
+		interrupts-extended = <&beat_link 1>;
+	};
+
+	virtio@51000400 {	/* Wi-Fi: virtio-net, hart 0's station */
+		compatible = "virtio,mmio";
+		reg = <0x51000400 0x200>;
+		interrupts-extended = <&beat_link 2>;
+	};
+
+	virtio@51000600 {	/* Bluetooth: virtio-bt, hart 0's controller (HCI) */
+		compatible = "virtio,mmio";
+		reg = <0x51000600 0x200>;
+		interrupts-extended = <&beat_link 3>;
+	};
+
+	virtio@51000800 {	/* Wi-Fi access point: virtio-net, hart 0's soft-AP */
+		compatible = "virtio,mmio";
+		reg = <0x51000800 0x200>;
+		interrupts-extended = <&beat_link 4>;
+	};
+
+	virtio@51000a00 {	/* the J7 header's GPIO: virtio-gpio, 8 lines J7-1..J7-8 */
+		compatible = "virtio,mmio";
+		reg = <0x51000a00 0x200>;
+		interrupts-extended = <&beat_link 5>;
+	};
+
+	virtio@51000c00 {	/* I2C on J7-7 (SDA) and J7-8 (SCL): virtio-i2c */
+		compatible = "virtio,mmio";
+		reg = <0x51000c00 0x200>;
+		interrupts-extended = <&beat_link 6>;
+	};
+
+	virtio@51000e00 {	/* USB storage on the USB host (beat-usb): capacity 0 without one */
+		compatible = "virtio,mmio";
+		reg = <0x51000e00 0x200>;
+		interrupts-extended = <&beat_link 7>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		beat_shared: shared@50e00000 {
+			reg = <0x50e00000 0x00040000>;	/* the link and the frame buffer (hart0/main/beat_layout.h) */
+			no-map;
+		};
+
+		/* the crash log: kept over a reset (hart 0 writes the cache back and
+		 * does not touch it), read once after it (init: /var/crash) */
+		ramoops@50e40000 {
+			compatible = "ramoops";
+			reg = <0x50e40000 0x00008000>;	/* 32 KiB */
+			record-size = <0x00004000>;	/* a panic's kernel log */
+			console-size = <0x00004000>;	/* the console before the reset */
+			no-map;
+		};
+
+		opensbi@50f00000 {
+			reg = <0x50f00000 0x00030000>;	/* M-mode, PMP-protected; ~180 KiB used */
+			no-map;
+		};
+	};
+};

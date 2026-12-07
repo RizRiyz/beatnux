@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0
+config BEAT_LINK
+	bool "Beatnux: link to hart 0 (screen, keyboard, raw flash)"
+	depends on BEAT_ESP32S31 && FB && INPUT && WATCHDOG
+	select FB_SYSMEM_HELPERS_DEFERRED
+	select MTD
+	select WATCHDOG_CORE
+	default y
+	help
+	  The ESP32-S31 board's screen and keyboard, the flash's data partition
+	  as an MTD device, a watchdog, and the USB host (its HID devices
+	  with CONFIG_HID), served by hart 0 over a shared
+	  PSRAM pool and doorbell interrupts.
