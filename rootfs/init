@@ -6,9 +6,18 @@
 # Each new process costs ~10 ms here (mostly the fork), so init starts few of
 # them: shell builtins where it can.
 mark() { echo "init: $*" > /dev/kmsg; }	# boot profile, in dmesg
+# The boot as it goes, on the screen (tty1; the serial console stays quiet:
+# each line there costs ~5 ms).  A Linux-style log: "[  OK  ] what started".
+ok() { printf '[\033[1;32m  OK  \033[m] %s\n' "$*" > /dev/tty1; }
+failed() { printf '[\033[1;31mFAILED\033[m] %s\n' "$*" > /dev/tty1; }
 # exported: beat-run looks programs up in it (/usr/sbin: dropbear, mdnsd)
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 mark start
+# the kernel's last lines first (all of them: ~0.9 s to draw), one row each
+# (no wrapping: the screen is 53 columns); drawn while the flash attaches
+printf '\033[?7l' > /dev/tty1
+(dmesg | tail -n 12 > /dev/tty1) &
+kmsgs=$!
 
 # UBI on mtd0 (it formats an empty flash itself), one volume "root" (made on
 # the first boot), UBIFS on it (formatted on its first mount).  A flash that
@@ -42,9 +51,14 @@ flash() {
 	mount -t ubifs -o noatime ubi0:root /overlay
 }
 mark "flash"
-if ! flash; then
+if flash; then
+	wait $kmsgs
+	ok "Mounted /overlay (changes kept on flash)"
+else
 	echo "flash: not usable; changes to / are kept in RAM until the next boot"
 	mount -t tmpfs -o mode=755 tmpfs /overlay
+	wait $kmsgs
+	failed "Flash not usable: changes last until reboot"
 fi
 mark "overlay"
 mkdir -p /overlay/upper /overlay/work
@@ -57,6 +71,7 @@ mount --move /rom/overlay /overlay
 
 mkdir -p /dev/pts
 mount -a
+ok "Switched root to squashfs + overlay"
 # The SD card's data image (ext4 with a journal: the kernel replays it after
 # a reset), found by its serial (hart 0 names it).  A new one (no ext magic
 # 0xef53 at byte 1080) is formatted first; s_state (byte 1082) bit 1 means
@@ -70,30 +85,47 @@ data() {
 		e2fsck -p "$1" >/dev/null 2>&1
 		[ $? -ge 4 ] && echo "$1 (data) needs repair: run e2fsck $1"
 	fi
-	mount -t ext4 "$1" /data
+	mount -t ext4 "$1" /data && ok "Mounted /data (SD card)"
 }
 # Swap in RAM: zram0 (LZ4), half the RAM's size; pages out compress ~2-3x
 zram() {
 	[ -e /sys/block/zram0/disksize ] || return
 	read -r key kb unit < /proc/meminfo	# MemTotal
-	echo "$((kb / 2))K" > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null && swapon /dev/zram0
+	echo "$((kb / 2))K" > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null && swapon /dev/zram0 &&
+		ok "Enabled swap in RAM (zram, $((kb / 2048)) MB)"
 }
 # Firewall, SSH, Wi-Fi, mDNS.  root starts with no password: SSH lets nobody
 # in until "passwd" is run on the board or a key is put in
 # /root/.ssh/authorized_keys.
 services() {
 	ip link set lo up
+	# the access point's card (virtio-net, the only Ethernet-like one) is ap0;
+	# the station is wlan0 (beat-wlan).  DHCP follows wlan0's link: ifplugd
+	# (-a: it leaves wlan0 up or down, that is the radio's switch; -f: down is no link)
+	ip link set eth0 name ap0 2>/dev/null
+	beat-run ifplugd -i wlan0 -M -a -f -I -m iff -t 1 -u 0 -d 0 -r /usr/share/udhcpc/wlan.action &&
+		ok "Started DHCP on wlan0's link (ifplugd)"
 	# the firewall, if one was written (an example: /etc/nftables.example)
-	[ -f /etc/nftables.conf ] && nft -f /etc/nftables.conf
+	if [ -f /etc/nftables.conf ]; then
+		nft -f /etc/nftables.conf && ok "Loaded the firewall (nftables)" || failed "Firewall: /etc/nftables.conf"
+	fi
 	# (beat-run: the daemons and what they start run at nice 0, Ctrl-C working)
 	# port 22 (and SFTP); the host keys are made on the first connection (-R)
-	beat-run dropbear -R -P /tmp/dropbear.pid
+	beat-run dropbear -R -P /tmp/dropbear.pid && ok "Started SSH server (dropbear)"
 	# beatnux.local, and SSH as a service (/etc/mdns.d), on every network
-	beat-run mdnsd
+	read -r h < /proc/sys/kernel/hostname
+	beat-run mdnsd && ok "Started mDNS ($h.local)"
 	# hart 0 resets the board if this stops for 30 s (Linux hung)
+	# (it forks before opening the device: its status says nothing)
 	beat-run watchdog -T 30 -t 10 /dev/watchdog
+	ok "Started watchdog (resets a hung Linux)"
 	# only a network the user chose to save (beat-wifi connect)
-	[ -f /etc/wifi.conf ] || [ -f /etc/wifi-eap.conf ] || [ -f /etc/wifi-ap.conf ] && beat-run beat-wifi auto &
+	if [ -f /etc/wifi.conf ] || [ -f /etc/wifi-eap.conf ] || [ -f /etc/wifi-ap.conf ]; then
+		beat-run beat-wifi auto &
+		ok "Started Wi-Fi (joining the saved network)"
+	fi
+	mark "services"
+	: > /tmp/booted
 }
 # The card, swap and the services start at nice 10, the shells (beat-run) at
 # 0: the prompt comes first (it used to share the CPU with them).
@@ -120,6 +152,7 @@ done
 # the board's name (Settings > About > Name keeps it in /etc/hostname)
 [ -s /etc/hostname ] && read -r host < /etc/hostname
 echo "${host:-beatnux}" > /proc/sys/kernel/hostname
+ok "Set hostname to ${host:-beatnux}"
 # (the services load in the background: not before the shell)
 zram &
 services &
@@ -132,6 +165,7 @@ while read -r key kb unit; do [ "$key" = MemFree: ] && break; done < /proc/memin
 echo
 echo "Beatnux $release on $model"
 echo "up ${up} s, $kb KB free"
+ok "Started a shell on the serial console"
 # Reboot, poweroff and halt (BusyBox's send init TERM, USR2, USR1): stop
 # everything, then leave the flash overlay and the card's disk clean, so the
 # next boot needs no UBIFS recovery or ext4 journal replay.  Linux then asks
@@ -151,9 +185,45 @@ down() {
 trap 'down reboot' TERM
 trap 'down poweroff' USR2
 trap 'down halt' USR1
-# a shell on the screen (keyboard) and one on the serial console, in the
-# background (init waits for the signals above); beat-run gives them Ctrl-C
-(while true; do beat-run setsid sh -c 'exec sh -l <>/dev/tty1 >&0 2>&1'; done) &
+# What leaving Mainframe shows: back to it, a console, reboot or shut down
+# (those two take the key twice).  One key each (read -n 1).
+sure() {	# KEY key COMMAND WORDS DOING: the key again (either case) runs COMMAND
+	printf '\n  Press %s again to %s, any other key: no\n' "$1" "$4" > /dev/tty1
+	read -r -s -n 1 k < /dev/tty1
+	[ "$k" = "$1" ] || [ "$k" = "$2" ] || return
+	printf '\n  %s...\n' "$5" > /dev/tty1
+	$3
+	sleep 30
+}
+leave() {
+	while true; do
+		printf '\033[H\033[J\033[1mMainframe closed\033[m\n\n  Enter  back to Mainframe\n  C      console ("exit" comes back here)\n  R      reboot\n  S      shut down\n' > /dev/tty1
+		read -r -s -n 1 k < /dev/tty1
+		case "$k" in
+		"") return ;;
+		c | C)
+			printf '\033[H\033[J' > /dev/tty1
+			beat-run setsid sh -c 'exec sh -l <>/dev/tty1 >&0 2>&1'
+			;;
+		r | R) sure R r reboot "reboot" "Rebooting" ;;
+		s | S) sure S s poweroff "shut down" "Shutting down" ;;
+		esac
+	done
+}
+# The screen (keyboard): Mainframe, logged in as root; leaving it
+# (Ctrl+Alt+Backspace) shows leave().  A shell on the serial console too.  In
+# the background (init waits for the signals above); beat-run gives them Ctrl-C.
+(
+# after the services' lines (~0.3 s; Linux's boot as it happened)
+n=0
+while [ ! -e /tmp/booted ] && [ $n -lt 30 ]; do usleep 100000; n=$((n + 1)); done
+read -r up idle < /proc/uptime
+ok "Reached the desktop, up $up s"
+printf '         Starting Mainframe...\n\033[?7h' > /dev/tty1
+while true; do
+	beat-run setsid sh -c '. /etc/profile; exec mainframe <>/dev/tty1 >&0 2>&1'
+	leave
+done) &
 (while true; do beat-run setsid cttyhack sh -l <>/dev/console >&0 2>&1; done) &
 while true; do
 	wait

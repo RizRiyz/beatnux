@@ -25,12 +25,12 @@ virtio devices, so Linux uses its own mainline drivers for them.
 
 | Area | What you get |
 |---|---|
-| Boot | Power-on to a shell prompt in about 2 s (`reboot`: about 1.6 s) |
+| Boot | Power-on to Mainframe in about 2.7 s, logged in as root, with a Linux-style boot log on the screen (the kernel's last lines, then `[  OK  ]` for each service); the serial console's shell is ready in about 2 s (`reboot`: about 1.6 s) |
 | Memory | 11.3 MB of the 16 MB PSRAM for Linux, about 6.7 MB free after boot |
 | Screen and keys | 320x240 console on the board's LCD (only changed rows are sent), the 39-key keyboard handled in the kernel |
-| Desktop | Mainframe (`mainframe`): our own small desktop drawn with LVGL, with a launcher, an app switcher and a status bar; apps are their own processes: Terminal, Files, and Settings (Wi-Fi and hotspot, Bluetooth, display, dark/light theme, keyboard, date and time, storage, power). The loop key goes home, Ctrl+Alt+Backspace goes back to the text console |
+| Desktop | Mainframe (`mainframe`): our own small desktop drawn with LVGL, with a launcher, an app switcher and a status bar; apps are their own processes: Terminal, Files, and Settings (Wi-Fi and hotspot, Bluetooth, display, dark/light theme, keyboard, date and time, storage, power). The loop key goes home, Ctrl+Alt+Backspace leaves it for a shell on the screen (`exit` comes back) |
 | Storage | Read-only squashfs root in flash with a writable UBIFS overlay; the SD card as a data disk (`/data`), or the whole root on the card (`beat-install sd`) |
-| Wi-Fi | `beat-wifi`: home networks and enterprise ones (PEAP/TTLS, e.g. eduroam), or an access point (WPA2/WPA3 or open) other devices can join |
+| Wi-Fi | a standard card, `wlan0` (cfg80211, our `beat-wlan` driver: hart 0 runs the radio and the WPA2/WPA3 handshake), so scans and joins go through the kernel's nl80211 interface (`beat-wlan`, Settings); DHCP follows the link. `beat-wifi`: saved networks, enterprise ones (PEAP/TTLS, e.g. eduroam), and an access point, `ap0` (WPA2/WPA3 or open), other devices can join |
 | Bluetooth | Classic and LE through BlueZ's small tools (`beat-bt`) |
 | Network | SSH and SFTP (dropbear), mDNS (`beatnux.local`), nftables firewall/NAT, WireGuard, IPv6 |
 | Programs | BusyBox, curl (HTTPS), Lua 5.5, iperf3, fastfetch, the GPIO tools; OpenSSL from the SD card (`/data/bin`) |
