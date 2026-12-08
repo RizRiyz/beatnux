@@ -5,6 +5,7 @@
  * rings Linux's.  No polling here.  The screen and keyboard drivers are in
  * components/board. */
 #include <string.h>
+#include <sys/time.h>
 #include "board.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -201,6 +202,28 @@ static void power(void)
 	reset_chip(L->wdt.panic ? BEAT_RESET_PANIC : BEAT_RESET_REBOOT);
 }
 
+/* The wall clock (ESP-IDF's time keeps counting over a software reset, in the
+ * RTC timer): Linux's rtc0.  Times before 2026 are a clock never set. */
+#define CLOCK_SET_AFTER 1767225600	/* 2026-01-01 */
+static esp_timer_handle_t s_clock;
+
+static void clock_tick(void *arg)
+{
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	L->clock_s = tv.tv_sec > CLOCK_SET_AFTER ? (uint32_t)tv.tv_sec : 0;
+}
+
+static void clock_kick(void)
+{
+	struct timeval tv = { .tv_sec = L->clock_set };
+
+	if (tv.tv_sec > CLOCK_SET_AFTER)
+		settimeofday(&tv, NULL);
+	clock_tick(NULL);
+}
+
 static void link_task(void *arg)
 {
 	for (;;) {
@@ -222,6 +245,8 @@ static void link_task(void *arg)
 			usbh_kick();
 		if (ev & BEAT_EV_WDT)
 			wdt_kick();
+		if (ev & BEAT_EV_CLOCK)		/* (before power: Linux sets it as it goes down) */
+			clock_kick();
 		if (ev & BEAT_EV_POWER)
 			power();
 	}
@@ -239,6 +264,10 @@ void link_init(void)
 	L->last_reset = last_reset();
 	const esp_timer_create_args_t wa = { .callback = wdt_fired, .name = "linux-wdt" };
 	ESP_ERROR_CHECK(esp_timer_create(&wa, &s_wdt));
+	clock_tick(NULL);	/* before Linux starts: it reads the time at boot */
+	const esp_timer_create_args_t ca = { .callback = clock_tick, .name = "clock" };
+	ESP_ERROR_CHECK(esp_timer_create(&ca, &s_clock));
+	ESP_ERROR_CHECK(esp_timer_start_periodic(s_clock, 1000000));
 
 	board_init();
 	for (int i = 0; i < 2; i++)

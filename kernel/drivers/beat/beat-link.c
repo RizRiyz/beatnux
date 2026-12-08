@@ -41,6 +41,8 @@
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
+#include <linux/rtc.h>
 #include <linux/watchdog.h>
 #include <linux/workqueue.h>
 
@@ -155,6 +157,10 @@ struct beat {
 	/* watchdog: hart 0 keeps the time (beat_link.h, wdt) */
 	struct watchdog_device wdd;
 	struct notifier_block panic_nb;
+
+	/* the wall clock */
+	struct delayed_work clock_sync;
+	struct notifier_block reboot_nb;
 
 	/* USB host (hart 0): its HID interfaces as HID devices here */
 	struct work_struct usbh_work;
@@ -1430,6 +1436,79 @@ static int beat_wdt_init(struct beat *b)
 	return devm_watchdog_register_device(b->dev, &b->wdd);
 }
 
+/* ---- the wall clock (rtc0): hart 0's, which keeps counting over a reboot;
+ * the kernel sets its time from it at boot (RTC_HCTOSYS).  Hart 0 follows
+ * Linux's time however it was set (beat-clock, Settings, date): checked each
+ * minute, and once more before a reboot ---- */
+
+#define BEAT_CLOCK_SET_AFTER	1767225600	/* 2026-01-01: before, never set */
+
+static void beat_clock_push(struct beat *b, bool always)
+{
+	time64_t now = ktime_get_real_seconds();
+	s64 off = now - (s64)READ_ONCE(b->link->clock_s);
+
+	if (now < BEAT_CLOCK_SET_AFTER || (!always && off >= -2 && off <= 2))
+		return;
+	WRITE_ONCE(b->link->clock_set, (u32)now);
+	beat_ring_hart0(b, BEAT_EV_CLOCK);
+}
+
+static void beat_clock_sync(struct work_struct *w)
+{
+	struct beat *b = container_of(to_delayed_work(w), struct beat, clock_sync);
+
+	beat_clock_push(b, false);
+	schedule_delayed_work(&b->clock_sync, 60 * HZ);
+}
+
+static int beat_clock_reboot(struct notifier_block *nb, unsigned long ev, void *p)
+{
+	beat_clock_push(container_of(nb, struct beat, reboot_nb), true);
+	return NOTIFY_DONE;
+}
+
+static int beat_rtc_read(struct device *dev, struct rtc_time *tm)
+{
+	struct beat *b = dev_get_drvdata(dev);
+	u32 s = READ_ONCE(b->link->clock_s);
+
+	if (!s)
+		return -EINVAL;		/* never set since the power came on */
+	rtc_time64_to_tm(s, tm);
+	return 0;
+}
+
+static int beat_rtc_set(struct device *dev, struct rtc_time *tm)
+{
+	struct beat *b = dev_get_drvdata(dev);
+
+	WRITE_ONCE(b->link->clock_set, (u32)rtc_tm_to_time64(tm));
+	beat_ring_hart0(b, BEAT_EV_CLOCK);
+	return 0;
+}
+
+static const struct rtc_class_ops beat_rtc_ops = {
+	.read_time = beat_rtc_read,
+	.set_time = beat_rtc_set,
+};
+
+static int beat_rtc_init(struct beat *b)
+{
+	struct rtc_device *rtc = devm_rtc_allocate_device(b->dev);
+
+	if (IS_ERR(rtc))
+		return PTR_ERR(rtc);
+	rtc->ops = &beat_rtc_ops;
+	rtc->range_min = 0;
+	rtc->range_max = U32_MAX;
+	INIT_DELAYED_WORK(&b->clock_sync, beat_clock_sync);
+	schedule_delayed_work(&b->clock_sync, 60 * HZ);
+	b->reboot_nb.notifier_call = beat_clock_reboot;
+	register_reboot_notifier(&b->reboot_nb);
+	return devm_rtc_register_device(rtc);
+}
+
 static int beat_link_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1492,6 +1571,9 @@ static int beat_link_probe(struct platform_device *pdev)
 	ret = beat_wdt_init(b);
 	if (ret)
 		dev_warn(dev, "watchdog: %d\n", ret);
+	ret = beat_rtc_init(b);
+	if (ret)
+		dev_warn(dev, "clock: %d\n", ret);
 	dev_info(dev, "screen %ux%u, keyboard: linked to hart 0\n", BEAT_FB_WIDTH, BEAT_FB_HEIGHT);
 	return 0;
 }

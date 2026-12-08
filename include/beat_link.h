@@ -14,7 +14,7 @@
 #define BEAT_LINK_H
 
 #define BEAT_LINK_MAGIC		0x4b4e4c42u	/* "BLNK" */
-#define BEAT_LINK_VERSION	13u
+#define BEAT_LINK_VERSION	14u
 
 #define BEAT_DOORBELL_TO_HART0	0x20586018u	/* HP_SYSTEM_CPU_INT_FROM_CPU_2 */
 #define BEAT_DOORBELL_TO_HART1	0x2058601cu	/* HP_SYSTEM_CPU_INT_FROM_CPU_3 */
@@ -36,6 +36,7 @@
 #define BEAT_EV_POWER		(1u << 7)	/* power holds a request (OpenSBI sets it) */
 #define BEAT_EV_WDT		(1u << 8)	/* the watchdog: armed, pinged or stopped (wdt) */
 #define BEAT_EV_USBH		(1u << 9)	/* usbh.cmd holds a request, or new output reports */
+#define BEAT_EV_CLOCK		(1u << 10)	/* clock_set holds the time to keep */
 
 /* The watchdog (Linux's /dev/watchdog): Linux writes wdt.timeout (seconds; 0:
  * stopped) and rings BEAT_EV_WDT to arm it, and rings it again to ping.  If
@@ -339,6 +340,14 @@ struct beat_link {
 	struct beat_wdt wdt;
 	unsigned int last_reset;	/* hart 0: BEAT_RESET_* */
 	struct beat_usbh usbh;
+
+	/* the wall clock: hart 0's keeps running over a reboot (not over a
+	 * shutdown: the reset button that starts the board again clears it, as a
+	 * power cut does).  Hart 0 writes clock_s each second,
+	 * seconds since 1970 (0: it does not know the time); Linux sets it
+	 * (clock_set, then BEAT_EV_CLOCK) and reads it at boot: Linux's rtc0 */
+	unsigned int clock_s;		/* hart 0 */
+	unsigned int clock_set;		/* Linux */
 
 	/* hart 0's log once hart 1 owns the serial line: warnings and errors (and
 	 * the USB host's lines), a ring; Linux reads it (sysfs hart0_log) */
