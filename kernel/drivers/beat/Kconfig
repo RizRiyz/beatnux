@@ -11,3 +11,12 @@ config BEAT_LINK
 	  as an MTD device, a watchdog, and the USB host (its HID devices
 	  with CONFIG_HID), served by hart 0 over a shared
 	  PSRAM pool and doorbell interrupts.
+
+config BEAT_WLAN
+	bool "Beatnux: hart 0's Wi-Fi station as wlan0 (cfg80211)"
+	depends on BEAT_LINK && VIRTIO && CFG80211=y
+	default y
+	help
+	  The radio on hart 0 as a standard wireless card: scans and
+	  connections through nl80211 (iw, wpa_supplicant's nl80211 driver),
+	  frames over a virtio device of the board's own.

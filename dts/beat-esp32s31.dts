@@ -73,7 +73,7 @@
 		interrupts-extended = <&beat_link 1>;
 	};
 
-	virtio@51000400 {	/* Wi-Fi: virtio-net, hart 0's station */
+	virtio@51000400 {	/* Wi-Fi: hart 0's station (beat-wlan: wlan0) */
 		compatible = "virtio,mmio";
 		reg = <0x51000400 0x200>;
 		interrupts-extended = <&beat_link 2>;

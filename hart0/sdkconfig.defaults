@@ -60,3 +60,6 @@ CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
 # the panic handler itself could not be fetched from flash); with
 # this, a fault in that window prints a backtrace instead.
 CONFIG_ESP_PANIC_HANDLER_IRAM=y
+# Wi-Fi transmit power capped at 17 dBm (default 20): joining at 20 dBm
+# browned the board out (measured 2026-12-08, last_reset "brown-out")
+CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=17

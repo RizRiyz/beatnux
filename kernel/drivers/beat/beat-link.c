@@ -45,6 +45,7 @@
 #include <linux/workqueue.h>
 
 #include "beat_link.h"
+#include "beat.h"
 
 /* ---- the key table: TCA8418 matrix, columns right to left ---- */
 
@@ -170,6 +171,22 @@ static void beat_ring_hart0(struct beat *b, u32 ev)
 {
 	atomic_or(ev, (atomic_t *)&b->link->to_hart0);
 	writel(1, b->doorbell);
+}
+
+/* for beat-wlan (beat.h): the link, NULL until it is up; hart 0's doorbell */
+struct beat_link *beat_link_get(void)
+{
+	struct beat *b = READ_ONCE(beat_dev);
+
+	return b ? b->link : NULL;
+}
+
+void beat_link_ring(u32 ev)
+{
+	struct beat *b = READ_ONCE(beat_dev);
+
+	if (b)
+		beat_ring_hart0(b, ev);
 }
 
 /* ---- keyboard ---- */

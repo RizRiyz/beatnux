@@ -502,7 +502,7 @@ static void virtio_task(void *arg)
 				VDBG("[h0 %u vd%d notify %x status %x isr %x to_linux %x]\n", (unsigned)esp_log_timestamp(), n,
 				     (unsigned)bits, (unsigned)v->status, (unsigned)v->isr, (unsigned)L->to_linux);
 				bool any = false;
-				if (v->device_id == VIRTIO_ID_NET)
+				if (v->device_id == VIRTIO_ID_NET || v->device_id == BEAT_VIRTIO_ID_WLAN)
 					any = net_serve(v, bits);
 				else if (v->device_id == VIRTIO_ID_BT)
 					any = bt_serve(v, bits);

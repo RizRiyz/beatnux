@@ -1,7 +1,8 @@
 /* beat-hart0 M5: virtio-net over the Wi-Fi station; M7: and an access point.
  *
- * Linux sees an Ethernet card (virtio-net, device 2) and runs the IP stack
- * and DHCP itself; we only move frames.  The radio is a station: what Linux
+ * Linux sees a wireless card (device 2: our own virtio device, frames as
+ * virtio-net's; beat-wlan makes it wlan0) and runs the IP stack and DHCP
+ * itself; we only move frames and run the radio.  The radio is a station: what Linux
  * sends goes out with esp_wifi_internal_tx, what the station receives comes
  * in through its rx callback, waits in a short queue, and is copied into the
  * next receive buffer Linux has posted.  The frames carry the station's MAC,
@@ -275,9 +276,23 @@ bool net_serve(struct beat_vdev *v, uint32_t notify)
 
 /* ---- the radio (wifi task) ---- */
 
+/* a card's config-change interrupt: the link changed, or (the station) the
+ * wifi block did: beat-wlan reads it again */
+static void news(struct nif *n)
+{
+	struct beat_vdev *v = n->v;
+
+	if (!v)
+		return;
+	__atomic_fetch_add(&v->config_generation, 1, __ATOMIC_SEQ_CST);
+	__atomic_fetch_or(&v->isr, 2u, __ATOMIC_SEQ_CST);	/* configuration change */
+	link_ring_linux(BEAT_EV_VDEV(n->vdev));
+}
+
 static void set_state(int st)
 {
 	__atomic_store_n(&L->wifi.state, st, __ATOMIC_RELEASE);
+	news(&s_sta);
 }
 
 static void set_link(struct nif *n, bool up)
@@ -289,9 +304,7 @@ static void set_link(struct nif *n, bool up)
 	n->link = up;
 	v->config[6] = up ? NET_S_LINK_UP : 0;
 	v->config[7] = 0;
-	__atomic_fetch_add(&v->config_generation, 1, __ATOMIC_SEQ_CST);
-	__atomic_fetch_or(&v->isr, 2u, __ATOMIC_SEQ_CST);	/* configuration change */
-	link_ring_linux(BEAT_EV_VDEV(n->vdev));
+	news(n);
 }
 
 static void set_ap_state(int st)
@@ -304,7 +317,7 @@ static void refresh_rssi(void)
 	wifi_ap_record_t ap;
 
 	if (s_sta.link && esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
-		L->wifi.rssi = ap.rssi;
+		L->wifi.rssi = L->wifi.cur.rssi = ap.rssi;
 	L->wifi.heap_kb = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
 }
 
@@ -521,7 +534,8 @@ static void on_ap_clients(void)
 static void do_cmd(void)
 {
 	struct beat_wifi *w = &L->wifi;
-	uint32_t cmd = __atomic_exchange_n(&w->cmd, BEAT_WIFI_CMD_NONE, __ATOMIC_SEQ_CST);
+	uint32_t req = __atomic_exchange_n(&w->cmd, BEAT_WIFI_CMD_NONE, __ATOMIC_SEQ_CST);
+	uint32_t cmd = req & 0xff;
 
 	switch (cmd) {
 	case BEAT_WIFI_CMD_SCAN:
@@ -581,6 +595,19 @@ static void do_cmd(void)
 		drop_queued(&s_sta);
 		drop_queued(&s_ap);
 		break;
+	case BEAT_WIFI_CMD_DISCONNECT:	/* leave the network; the radio (and the AP) stay */
+		s_want = false;
+		if (s_retry)
+			esp_timer_stop(s_retry);
+		if (s_sta.link)
+			set_link(&s_sta, false);
+		if (s_started) {
+			esp_wifi_disconnect();
+			w->reason = 0;
+			set_state(BEAT_WIFI_IDLE);
+		}
+		drop_queued(&s_sta);
+		break;
 	case BEAT_WIFI_CMD_AP_ON:
 		ap_on(w);
 		break;
@@ -589,14 +616,29 @@ static void do_cmd(void)
 		break;
 	}
 	refresh_rssi();
+	if (req >> 8) {			/* done: its state is set (beat-wlan waits for it) */
+		__atomic_store_n(&w->cmd_done, req >> 8, __ATOMIC_RELEASE);
+		news(&s_sta);
+	}
 }
 
 static void on_up(void)
 {
 	/* awake: in modem sleep the station missed the access point's broadcasts
 	 * (ARP requests: nobody could reach the board first) */
+	struct beat_wifi_ap *c = &L->wifi.cur;
+	wifi_ap_record_t ap;
+
 	esp_wifi_set_ps(WIFI_PS_NONE);
 	esp_wifi_internal_reg_rxcb(WIFI_IF_STA, rx_cb);
+	if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {	/* (before "connected": beat-wlan reports it) */
+		memset(c->ssid, 0, sizeof(c->ssid));
+		memcpy(c->ssid, ap.ssid, sizeof(c->ssid) - 1);
+		memcpy(c->bssid, ap.bssid, 6);
+		c->rssi = ap.rssi;
+		c->channel = ap.primary;
+		c->auth = ap.authmode;
+	}
 	s_tries = 0;
 	s_backoff = 0;
 	set_link(&s_sta, true);
@@ -650,6 +692,7 @@ static void on_scanned(void)
 		struct beat_wifi_ap *a = &w->scan[i];
 		memset(a->ssid, 0, sizeof(a->ssid));
 		memcpy(a->ssid, recs[i].ssid, sizeof(a->ssid) - 1);
+		memcpy(a->bssid, recs[i].bssid, 6);
 		a->rssi = recs[i].rssi;
 		a->channel = recs[i].primary;
 		a->auth = recs[i].authmode;
@@ -661,6 +704,8 @@ static void on_scanned(void)
 	__atomic_fetch_add(&w->scans, 1, __ATOMIC_RELEASE);
 	if (w->state == BEAT_WIFI_SCANNING)
 		set_state(BEAT_WIFI_IDLE);
+	else
+		news(&s_sta);
 }
 
 static void wifi_task(void *arg)
@@ -727,7 +772,7 @@ void net_publish(struct beat_vdev *v, struct beat_vdev *ap)
 	w->state = BEAT_WIFI_OFF;
 	w->ap_state = BEAT_AP_OFF;
 	xTaskCreate(wifi_task, "wifi", 4096, NULL, 6, &s_wtask);
-	__atomic_store_n(&v->device_id, VIRTIO_ID_NET, __ATOMIC_RELEASE);
+	__atomic_store_n(&v->device_id, BEAT_VIRTIO_ID_WLAN, __ATOMIC_RELEASE);
 	__atomic_store_n(&ap->device_id, VIRTIO_ID_NET, __ATOMIC_RELEASE);
-	ESP_LOGI("net", "eth0: Wi-Fi station, eth1: access point (radio off until asked)");
+	ESP_LOGI("net", "wlan0: Wi-Fi station, ap0: access point (radio off until asked)");
 }

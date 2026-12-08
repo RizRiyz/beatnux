@@ -14,7 +14,7 @@
 #define BEAT_LINK_H
 
 #define BEAT_LINK_MAGIC		0x4b4e4c42u	/* "BLNK" */
-#define BEAT_LINK_VERSION	12u
+#define BEAT_LINK_VERSION	13u
 
 #define BEAT_DOORBELL_TO_HART0	0x20586018u	/* HP_SYSTEM_CPU_INT_FROM_CPU_2 */
 #define BEAT_DOORBELL_TO_HART1	0x2058601cu	/* HP_SYSTEM_CPU_INT_FROM_CPU_3 */
@@ -68,16 +68,24 @@ enum { BEAT_STEP_CARD = 1, BEAT_STEP_OPEN, BEAT_STEP_WRITE, BEAT_STEP_SYNC, BEAT
 #define BEAT_STEP_NAMES		{ "", "card", "open", "write", "sync", "rename", "data.img" }
 
 /*
- * Wi-Fi: hart 0's radio is a station; Linux sees it as virtio-net device 2
- * (Ethernet frames, Linux runs the IP stack and DHCP).  It can be an access
- * point at the same time: virtio-net device 4 (Linux serves DHCP on it).  Linux asks for scans
- * and connections here: it writes ssid/pass, then cmd, and rings
+ * Wi-Fi: hart 0's radio is a station; Linux sees it as its own virtio device
+ * (BEAT_VIRTIO_ID_WLAN, device 2: Ethernet frames in virtio-net's format),
+ * which beat-wlan makes a standard wireless card, wlan0 (cfg80211; Linux runs
+ * the IP stack and DHCP).  It can be an access point at the same time:
+ * virtio-net device 4 (Linux's ap0, Linux serves DHCP on it).  Linux asks for
+ * scans and connections here: it writes ssid/pass, then cmd, and rings
  * BEAT_EV_WIFI.  Hart 0 copies the password out and wipes it from the link;
- * it never stores it (no NVS).
+ * it never stores it (no NVS).  Hart 0 tells the station's driver about each
+ * change (state, a scan done) with a config-change interrupt on device 2.
  */
+#define BEAT_VIRTIO_ID_WLAN	0xbea7u		/* not a standard virtio device: ours */
 #define BEAT_WIFI_SCAN_MAX	16
+/* cmd: the request in the low 8 bits; above them a number (0: none) that hart 0
+ * copies to cmd_done once the request is done (the state is then the new one) */
 enum { BEAT_WIFI_CMD_NONE, BEAT_WIFI_CMD_SCAN, BEAT_WIFI_CMD_CONNECT, BEAT_WIFI_CMD_OFF,
-       BEAT_WIFI_CMD_CONNECT_EAP, BEAT_WIFI_CMD_AP_ON, BEAT_WIFI_CMD_AP_OFF };
+       BEAT_WIFI_CMD_CONNECT_EAP, BEAT_WIFI_CMD_AP_ON, BEAT_WIFI_CMD_AP_OFF,
+       BEAT_WIFI_CMD_DISCONNECT };	/* (DISCONNECT: the radio stays on) */
+#define BEAT_WIFI_CMD(op, seq)	(((seq) << 8) | (op))
 /* enterprise (WPA2/WPA3-Enterprise, 802.1X): the outer method, and TTLS's inner one */
 enum { BEAT_EAP_PEAP = 1, BEAT_EAP_TTLS };
 enum { BEAT_EAP_P2_MSCHAPV2 = 1, BEAT_EAP_P2_PAP, BEAT_EAP_P2_CHAP, BEAT_EAP_P2_MSCHAP };
@@ -85,7 +93,7 @@ enum { BEAT_EAP_P2_MSCHAPV2 = 1, BEAT_EAP_P2_PAP, BEAT_EAP_P2_CHAP, BEAT_EAP_P2_
 enum { BEAT_WIFI_OFF, BEAT_WIFI_IDLE, BEAT_WIFI_SCANNING, BEAT_WIFI_CONNECTING, BEAT_WIFI_CONNECTED,
        BEAT_WIFI_FAILED };
 #define BEAT_WIFI_STATE_NAMES	{ "off", "idle", "scanning", "connecting", "connected", "failed" }
-/* the access point: virtio-net device 4 (Linux's eth1) */
+/* the access point: virtio-net device 4 (Linux's ap0) */
 enum { BEAT_AP_OFF, BEAT_AP_STARTING, BEAT_AP_ON, BEAT_AP_FAILED };
 #define BEAT_AP_STATE_NAMES	{ "off", "starting", "on", "failed" }
 #define BEAT_AP_CLIENTS_MAX	4
@@ -93,13 +101,15 @@ enum { BEAT_AP_OFF, BEAT_AP_STARTING, BEAT_AP_ON, BEAT_AP_FAILED };
 
 struct beat_wifi_ap {
 	char ssid[33];
+	unsigned char bssid[6];
 	signed char rssi;		/* dBm */
 	unsigned char channel;
 	unsigned char auth;		/* index into BEAT_WIFI_AUTH_NAMES (larger: "other") */
 };
 
 struct beat_wifi {
-	unsigned int cmd;		/* BEAT_WIFI_CMD_*: Linux writes, hart 0 swaps */
+	unsigned int cmd;		/* BEAT_WIFI_CMD(): Linux writes, hart 0 swaps */
+	unsigned int cmd_done;		/* hart 0: the number of the last request done */
 	char ssid[33];			/* Linux, for CONNECT */
 	char pass[65];			/* Linux, for CONNECT; hart 0 wipes it */
 	int state;			/* hart 0: BEAT_WIFI_* */
@@ -108,6 +118,7 @@ struct beat_wifi {
 	unsigned int scans;		/* hart 0: scans done (scan[] is new when it moves) */
 	unsigned int nscan;		/* hart 0: entries in scan[] */
 	struct beat_wifi_ap scan[BEAT_WIFI_SCAN_MAX];
+	struct beat_wifi_ap cur;	/* hart 0: the access point joined, while connected */
 	/* hart 0: frames to Linux and from it, the ones dropped, internal RAM left */
 	unsigned int rx, tx, rx_drop, tx_drop, heap_kb;
 
