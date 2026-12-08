@@ -117,7 +117,9 @@ for b in /sys/block/vd*; do
 	read -r s < "$b/serial"
 	[ "$s" = sd:data.img ] && { data /dev/${b##*/} & }
 done
-echo beatnux > /proc/sys/kernel/hostname
+# the board's name (Settings > About > Name keeps it in /etc/hostname)
+[ -s /etc/hostname ] && read -r host < /etc/hostname
+echo "${host:-beatnux}" > /proc/sys/kernel/hostname
 # (the services load in the background: not before the shell)
 zram &
 services &

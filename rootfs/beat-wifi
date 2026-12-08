@@ -7,8 +7,10 @@
 #   beat-wifi scan              networks in range
 #   beat-wifi connect [NAME]    join one (the password is typed here, not shown)
 #   beat-wifi connect-eap [NAME] join an enterprise network (PEAP / TTLS, e.g. eduroam)
+#   beat-wifi on                join the saved network (as at boot)
 #   beat-wifi status            state, signal, address
 #   beat-wifi ap [NAME] [CH]    be an access point (WPA2/WPA3, or open)
+#   beat-wifi ap-on             start the saved access point
 #   beat-wifi ap-off            stop the access point
 #   beat-wifi share on|off      the access point's devices reach the internet
 #                               through the board (NAT), kept for next time
@@ -96,7 +98,7 @@ dhcpd() {
 		[ -f $SHARECONF ] && printf '%s\n' 'option router 192.168.4.1' 'option dns 192.168.4.1'
 	} > /tmp/udhcpd.conf
 	: > /tmp/udhcpd.leases
-	udhcpd /tmp/udhcpd.conf
+	udhcpd /tmp/udhcpd.conf </dev/null >/dev/null 2>&1	# (a daemon: not on our output)
 }
 
 # Sharing (nftables, table ip beat-share): forwarding on; eth1's devices out
@@ -142,6 +144,30 @@ ap_down() {
 	rm -f /tmp/udhcpd.pid
 	ip -4 addr flush dev eth1 2>/dev/null
 	ip link set eth1 down 2>/dev/null
+}
+
+# the saved network (one of the two files), joined
+join_saved() {
+	if [ -f $EAPCONF ]; then
+		{ read -r ssid; read -r method; read -r ident; read -r user; read -r pass; read -r domain; read -r ca; } < $EAPCONF
+		join_eap "$ssid" "$method" "$ident" "$user" "$pass" "$domain" "$ca"
+	elif [ -f $CONF ]; then
+		{ read -r ssid; read -r pass; } < $CONF
+		join "$ssid" "$pass"
+	else
+		return 2
+	fi
+	r=$?
+	pass=
+	return $r
+}
+
+ap_saved() {
+	{ read -r ssid; read -r pass; read -r ch; } < $APCONF
+	ap_up "$ssid" "$pass" "$ch"
+	r=$?
+	pass=
+	return $r
 }
 
 ask() {	# ask PROMPT: answer in $a
@@ -227,18 +253,21 @@ connect-eap)
 	dhcp || echo "no address from DHCP yet (udhcpc keeps trying)"
 	;;
 auto)	# init: the saved access point and network, if there are any
-	if [ -f $APCONF ]; then
-		{ read -r ssid; read -r pass; read -r ch; } < $APCONF
-		ap_up "$ssid" "$pass" "$ch" >/dev/null
-		pass=
-	fi
-	if [ -f $EAPCONF ]; then
-		{ read -r ssid; read -r method; read -r ident; read -r user; read -r pass; read -r domain; read -r ca; } < $EAPCONF
-		join_eap "$ssid" "$method" "$ident" "$user" "$pass" "$domain" "$ca" && dhcp >/dev/null
-	elif [ -f $CONF ]; then
-		{ read -r ssid; read -r pass; } < $CONF
-		join "$ssid" "$pass" && dhcp >/dev/null
-	fi
+	[ -f $APCONF ] && ap_saved >/dev/null
+	join_saved && dhcp >/dev/null
+	;;
+on)
+	join_saved
+	case $? in
+	0) echo "$(state)"; dhcp || echo "no address from DHCP yet (udhcpc keeps trying)" ;;
+	2) echo "no saved network: find one with beat-wifi scan, join with beat-wifi connect"; exit 1 ;;
+	*) echo "could not connect: $(state)"; exit 1 ;;
+	esac
+	;;
+ap-on)
+	[ -f $APCONF ] || { echo "no saved access point: beat-wifi ap"; exit 1; }
+	ap_saved || { echo "the access point did not start: $(cat $L/wifi_ap)"; exit 1; }
+	echo "access point: $(cat $L/wifi_ap); the board is 192.168.4.1"
 	;;
 status)
 	echo status > $L/wifi

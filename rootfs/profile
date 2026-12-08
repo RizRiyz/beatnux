@@ -1,2 +1,4 @@
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/data/bin
 export PS1='\h:\w\$ '
+# the time zone Settings keeps (a POSIX TZ: UTC-7 is UTC+7)
+[ -s /etc/TZ ] && export TZ=$(cat /etc/TZ)
