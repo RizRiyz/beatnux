@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build Beatnux M1 inside the toolchain container (run via tools/tc.sh):
-#   tools/tc.sh 'sh tools/build-m1.sh [sbi] [busybox] [e2fsprogs] [dropbear] [tls] [bt] [net] [fastfetch] [lua] [iperf3] [openssl] [rootfs] [dtb] [kernel]'   (default: all)
+#   tools/tc.sh 'sh tools/build-m1.sh [sbi] [busybox] [e2fsprogs] [dropbear] [tls] [bt] [net] [fastfetch] [lua] [iperf3] [openssl] [desk] [rootfs] [dtb] [kernel]'   (default: all)
 # Outputs in build/: fw_jump.bin, beat.dtb, Image, rootfs.squashfs.
 # The kernel tree lives in the Docker volume (/br/beat-linux/linux, case-sensitive)
 # with scripts/patch-linux-m1.py applied.
@@ -19,7 +19,7 @@ J=$(nproc)
 SM="-Os -flto -fno-strict-aliasing -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables"
 SMLD="-static -flto -Os -Wl,--gc-sections"
 mkdir -p "$B" "$KO"
-[ $# -eq 0 ] && set -- sbi busybox e2fsprogs dropbear tls bt net rootfs dtb kernel
+[ $# -eq 0 ] && set -- sbi busybox e2fsprogs dropbear tls bt net desk rootfs dtb kernel
 
 for step in "$@"; do
 case $step in
@@ -389,6 +389,32 @@ openssl)
 	cd $W
 	ls -l "$B/openssl"
 	;;
+desk)
+	# Mainframe, the desktop (desk/): one program with the shell and its apps,
+	# drawing with LVGL v9.6.0 (github.com/lvgl/lvgl; sha256 below).
+	# LVGL is built once into a static library, again when desk/lv_conf.h changes
+	LV=/br/beat-linux/lvgl
+	if [ ! -f $LV/liblvgl.a ] || [ $W/desk/lv_conf.h -nt $LV/liblvgl.a ]; then
+		echo "b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df  /br/dl/lvgl/lvgl-9.6.0.tar.gz" | sha256sum -c -
+		rm -rf $LV && mkdir -p $LV/obj
+		tar xzf /br/dl/lvgl/lvgl-9.6.0.tar.gz -C $LV --strip-components=1 \
+			lvgl-9.6.0/src lvgl-9.6.0/include lvgl-9.6.0/lvgl.h lvgl-9.6.0/LICENCE.txt
+		find $LV/src -name '*.c' > $LV/files
+		# (the ones our lv_conf.h leaves out compile to nothing)
+		i=0
+		while read -r f; do
+			i=$((i + 1))
+			echo "${X}gcc $SM -w -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV -c $f -o $LV/obj/$i.o"
+		done < $LV/files > $LV/cmds
+		xargs -P "$J" -I{} sh -c '{}' < $LV/cmds > $LV/build.log 2>&1 || { grep -m5 -A3 error $LV/build.log; exit 1; }
+		${X}gcc-ar rcs $LV/liblvgl.a $LV/obj/*.o
+	fi
+	${X}gcc $SM $SMLD -Wall -Wextra -Wno-unused-parameter -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV \
+		-o "$B/mainframe" $W/desk/main.c $W/desk/shell.c $W/desk/app.c $W/desk/term.c \
+		$W/desk/kit.c $W/desk/ui.c $W/desk/settings.c $W/desk/files.c $LV/liblvgl.a -lutil
+	${X}strip "$B/mainframe"
+	ls -l "$B/mainframe"
+	;;
 rootfs)
 	# the root file system: squashfs, served by hart 0 as /dev/vda
 	R=/br/beat-linux/rootfs
@@ -448,6 +474,11 @@ rootfs)
 	${X}gcc $SM $SMLD -Wall -Wextra -o "$B/beat-run" $W/rootfs/beat-run.c
 	${X}strip "$B/beat-run"
 	install -m 755 "$B/beat-run" "$R/sbin/beat-run"
+	# Mainframe and its apps (build step desk)
+	if [ -f "$B/mainframe" ]; then
+		install -m 755 "$B/mainframe" "$R/usr/bin/mainframe"
+		for p in beat-term beat-files beat-settings; do ln -sf mainframe "$R/usr/bin/$p"; done
+	fi
 	# fastfetch (build step fastfetch), if built
 	[ -f "$B/fastfetch" ] && install -m 755 "$B/fastfetch" "$R/usr/bin/fastfetch"
 	# Lua and iperf3 (their own steps).  The openssl command (1.9 MB of the root)

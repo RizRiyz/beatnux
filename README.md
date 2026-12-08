@@ -28,6 +28,7 @@ virtio devices, so Linux uses its own mainline drivers for them.
 | Boot | Power-on to a shell prompt in about 2 s (`reboot`: about 1.6 s) |
 | Memory | 11.3 MB of the 16 MB PSRAM for Linux, about 6.7 MB free after boot |
 | Screen and keys | 320x240 console on the board's LCD (only changed rows are sent), the 39-key keyboard handled in the kernel |
+| Desktop | Mainframe (`mainframe`): our own small desktop drawn with LVGL, with a launcher, an app switcher and a status bar; apps are their own processes: Terminal, Files, and Settings (Wi-Fi and hotspot, Bluetooth, display, dark/light theme, keyboard, date and time, storage, power). The loop key goes home, Ctrl+Alt+Backspace goes back to the text console |
 | Storage | Read-only squashfs root in flash with a writable UBIFS overlay; the SD card as a data disk (`/data`), or the whole root on the card (`beat-install sd`) |
 | Wi-Fi | `beat-wifi`: home networks and enterprise ones (PEAP/TTLS, e.g. eduroam), or an access point (WPA2/WPA3 or open) other devices can join |
 | Bluetooth | Classic and LE through BlueZ's small tools (`beat-bt`) |
@@ -48,6 +49,7 @@ virtio devices, so Linux uses its own mainline drivers for them.
 | `dts/` | The device tree |
 | `include/beat_link.h` | The shared layout between hart 0 and Linux |
 | `rootfs/` | `init` and the `beat-*` tools |
+| `desk/` | Mainframe, the desktop: the shell, the app library and protocol (`app.c`, `proto.h`), the theme (`ui.c`), the building blocks of the built-in apps (`kit.c`), Terminal, Files, Settings, LVGL's settings (`lv_conf.h`) |
 | `tools/` | Build, flash and serial-console scripts |
 | `probe/` | Small bare-metal and Linux tests of the chip |
 
@@ -61,7 +63,7 @@ The repository holds only our own sources. The build needs:
 | A riscv32 musl toolchain (Buildroot, GCC 15) | The Docker image `esp32s31-buildroot:trixie` with the volume `esp32s31-br` (toolchain in `/br/beatnux/host/bin`). Its recipe is not in this repository yet. |
 | Linux 7.3.8 | `linux-7.3.8.tar.xz` from kernel.org (check its signature), unpacked in the volume at `/br/beat-linux/linux`, then `python3 /w/scripts/patch-linux-m1.py` run inside it |
 | OpenSBI v1.9 | Cloned into `opensbi/`, with `patches/opensbi/0001-beat-clic-hart.patch` applied |
-| Package sources | BusyBox, dropbear, curl, BlueZ, Lua, and the others: tarballs in the volume's `/br/dl`, checked against their hashes by the build steps |
+| Package sources | BusyBox, dropbear, curl, BlueZ, Lua, LVGL v9.6.0 (for the desktop), and the others: tarballs in the volume's `/br/dl`, checked against their hashes by the build steps |
 
 Then:
 
@@ -93,9 +95,9 @@ baud (`tools/con.py PORT boot` prints a boot log).
 
 | License | Covers | Text |
 |---|---|---|
-| MIT | Everything not listed below: `hart0/`, `rootfs/`, `tools/`, `probe/`, `scripts/certdata2bundle.py` | `LICENSE` |
+| MIT | Everything not listed below: `hart0/`, `rootfs/`, `desk/`, `tools/`, `probe/`, `scripts/certdata2bundle.py` | `LICENSE` |
 | GPL-2.0 | The kernel parts: `kernel/`, `dts/`, `scripts/patch-linux-m1.py` | `kernel/LICENSE` |
 | BSD-2-Clause | The OpenSBI parts: `sbi/`, `patches/opensbi/` | `sbi/LICENSE` |
 | MIT or GPL-2.0 | `include/beat_link.h`, shared by hart 0 and the kernel | either |
 
-Linux, OpenSBI, ESP-IDF and the packages in the root keep their own licenses.
+Linux, OpenSBI, ESP-IDF, LVGL and the packages in the root keep their own licenses.
