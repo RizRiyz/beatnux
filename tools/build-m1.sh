@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build Beatnux M1 inside the toolchain container (run via tools/tc.sh):
-#   tools/tc.sh 'sh tools/build-m1.sh [sbi] [busybox] [e2fsprogs] [dropbear] [tls] [bt] [net] [fastfetch] [lua] [iperf3] [openssl] [desk] [rootfs] [dtb] [kernel]'   (default: all)
+#   tools/tc.sh 'sh tools/build-m1.sh [sbi] [busybox] [e2fsprogs] [dropbear] [tls] [bt] [net] [fastfetch] [iperf3] [openssl] [desk] [rootfs] [dtb] [kernel]'   (default: all)
 # Outputs in build/: fw_jump.bin, beat.dtb, Image, rootfs.squashfs.
 # The kernel tree lives in the Docker volume (/br/beat-linux/linux, case-sensitive)
 # with scripts/patch-linux-m1.py applied.
@@ -342,18 +342,6 @@ fastfetch)
 	${X}strip -o "$B/fastfetch" $FF/build/fastfetch
 	ls -l "$B/fastfetch"
 	;;
-lua)
-	# Lua 5.5.1 (www.lua.org/ftp, approved; sha256 as lua.org lists it): the lua
-	# interpreter, static, POSIX (os/io as standard; no dlopen, no readline)
-	LU=/br/beat-linux/lua
-	echo "1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce  /br/dl/lua/lua-5.5.1.tar.gz" | sha256sum -c -
-	rm -rf $LU && mkdir -p $LU
-	tar xzf /br/dl/lua/lua-5.5.1.tar.gz -C $LU --strip-components=1
-	make -s -C $LU/src CC=${X}gcc CFLAGS="$SM -DLUA_USE_POSIX" MYLDFLAGS="$SMLD" \
-		AR="${X}gcc-ar rcu" RANLIB=${X}gcc-ranlib lua > $LU/build.log 2>&1 || { tail -30 $LU/build.log; exit 1; }
-	${X}strip -o "$B/lua" $LU/src/lua
-	ls -l "$B/lua"
-	;;
 iperf3)
 	# iperf3 3.21 (Buildroot's tarball; sha256 from its iperf3.hash): static, no
 	# OpenSSL (iperf3 uses it only for its optional authentication), no SCTP
@@ -413,9 +401,29 @@ desk)
 		${X}gcc-ar rcs $LV/liblvgl.a $LV/obj/*.o
 		echo "$LVFLAGS" > $LV/flags
 	fi
-	${X}gcc $SM $SMLD -Wall -Wextra -Wno-unused-parameter -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV \
+	# Lua 5.5.1 (www.lua.org/ftp, approved; sha256 as lua.org lists it), in
+	# mainframe too: Lua apps and games (beat-lua) and the lua command share
+	# one copy.  -Os, but the interpreter's loop and tables at -O2: games run
+	# Lua every frame
+	LU=/br/beat-linux/lua
+	if [ ! -f $LU/liblua.a ] || [ "$(cat $LU/flags 2>/dev/null)" != "$SM $LVFLAGS" ]; then
+		echo "1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce  /br/dl/lua/lua-5.5.1.tar.gz" | sha256sum -c -
+		rm -rf $LU && mkdir -p $LU
+		tar xzf /br/dl/lua/lua-5.5.1.tar.gz -C $LU --strip-components=1
+		for f in lvm ltable; do
+			${X}gcc $LVFLAGS -DLUA_USE_POSIX -c $LU/src/$f.c -o $LU/src/$f.o
+		done
+		make -s -C $LU/src CC=${X}gcc CFLAGS="$SM -DLUA_USE_POSIX" AR="${X}gcc-ar rcu" \
+			RANLIB=${X}gcc-ranlib liblua.a > $LU/build.log 2>&1 || { tail -30 $LU/build.log; exit 1; }
+		# the lua command, its main() renamed for mainframe's table
+		${X}gcc $SM -DLUA_USE_POSIX -Dmain=lua_main -c $LU/src/lua.c -o $LU/lua_main.o
+		cp $LU/src/liblua.a $LU/liblua.a
+		echo "$SM $LVFLAGS" > $LU/flags
+	fi
+	${X}gcc $SM $SMLD -Wall -Wextra -Wno-unused-parameter -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV -I$LU/src \
 		-o "$B/mainframe" $W/desk/main.c $W/desk/shell.c $W/desk/app.c $W/desk/term.c \
-		$W/desk/kit.c $W/desk/ui.c $W/desk/settings.c $W/desk/files.c $W/rootfs/wlan.c $LV/liblvgl.a -lutil
+		$W/desk/kit.c $W/desk/ui.c $W/desk/settings.c $W/desk/files.c $W/desk/lua.c $W/rootfs/wlan.c \
+		$LU/lua_main.o $LV/liblvgl.a $LU/liblua.a -lutil -lm
 	${X}strip "$B/mainframe"
 	ls -l "$B/mainframe"
 	;;
@@ -487,14 +495,17 @@ rootfs)
 	# Mainframe and its apps (build step desk)
 	if [ -f "$B/mainframe" ]; then
 		install -m 755 "$B/mainframe" "$R/usr/bin/mainframe"
-		for p in beat-term beat-files beat-settings; do ln -sf mainframe "$R/usr/bin/$p"; done
+		for p in beat-term beat-files beat-settings beat-lua lua; do ln -sf mainframe "$R/usr/bin/$p"; done
+		# the Lua apps that come with it (apps/; people's go in /data/apps)
+		mkdir -p "$R/usr/share/mainframe/apps"
+		cp -R $W/apps/. "$R/usr/share/mainframe/apps/"
 	fi
 	# fastfetch (build step fastfetch), if built
 	[ -f "$B/fastfetch" ] && install -m 755 "$B/fastfetch" "$R/usr/bin/fastfetch"
-	# Lua and iperf3 (their own steps).  The openssl command (1.9 MB of the root)
+	# iperf3 (its own step).  The openssl command (1.9 MB of the root)
 	# lives on the SD card's data disk instead, /data/bin/openssl (build/openssl);
 	# it finds the CA bundle as cert.pem
-	for p in lua iperf3; do [ -f "$B/$p" ] && install -m 755 "$B/$p" "$R/usr/bin/$p"; done
+	for p in iperf3; do [ -f "$B/$p" ] && install -m 755 "$B/$p" "$R/usr/bin/$p"; done
 	ln -sf certs/ca-certificates.crt "$R/etc/ssl/cert.pem"
 	# what the system is (fastfetch, scripts)
 	printf '%s\n' 'NAME="Beatnux"' 'ID=beatnux' 'PRETTY_NAME="Beatnux"' \

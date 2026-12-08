@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -40,6 +41,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include "lvgl.h"
+#include "luakit.h"
 #include "proto.h"
 #include "ui.h"
 
@@ -48,24 +50,29 @@
 #define SLOTS		(MAX_RUN + 2)
 #define CLOSE_GRACE_MS	2000
 
-struct app_def {
-	const char *name, *cmd, *icon;
-};
+#define MAX_DEFS	32
 
-static const struct app_def defs[] = {
-	{ "Terminal", "beat-term", LV_SYMBOL_KEYBOARD },
-	{ "Files", "beat-files", LV_SYMBOL_DIRECTORY },
-	{ "Settings", "beat-settings", LV_SYMBOL_SETTINGS },
-	{ "Console", NULL, LV_SYMBOL_POWER },	/* leave the shell */
+struct app_def {
+	char name[24], icon[8];
+	char cmd[16];		/* a built-in app */
+	char dir[100];		/* a Lua app's folder (beat-lua runs it) */
+};				/* neither: Console, leave the shell */
+
+static const struct app_def builtins[] = {
+	{ "Terminal", LV_SYMBOL_KEYBOARD, "beat-term", "" },
+	{ "Files", LV_SYMBOL_DIRECTORY, "beat-files", "" },
+	{ "Settings", LV_SYMBOL_SETTINGS, "beat-settings", "" },
 };
-#define NDEFS (int)(sizeof(defs) / sizeof(defs[0]))
+static struct app_def defs[MAX_DEFS];	/* the built-ins, the Lua apps (by name), Console */
+static int ndefs;
 
 struct run {
 	pid_t pid;		/* 0: free slot */
 	int sock;
 	int memfd;
 	uint16_t *px;
-	int def;
+	char key[100];		/* which app: its command or folder */
+	char icon[8];
 	char title[32];
 	unsigned long used;
 	long long kill_at;	/* ms: SIGTERM then, if it is still here */
@@ -91,7 +98,8 @@ static uint16_t bar_px[BEAT_SCREEN_W * BEAT_BAR_H];
 static uint16_t main_px[BEAT_W * BEAT_H];
 static lv_display_t *dbar, *dmain;
 static lv_obj_t *bar_title, *bar_status;
-static lv_obj_t *home_scr, *sw_scr, *tiles[NDEFS], *tile_dot[NDEFS];
+static lv_obj_t *home_scr, *sw_scr, *tiles[MAX_DEFS], *tile_dot[MAX_DEFS];
+static int home_top;		/* the first row of tiles on screen */
 static lv_obj_t *sw_list, *sw_empty;
 
 static long long now_ms(void)
@@ -302,36 +310,107 @@ static void main_flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 /* ---- the launcher and the switcher ---- */
 
 #define TILE_W	72
-#define TILE_H	64
+#define TILE_H	56
 #define GAP	8
 #define COLS	4
+#define ROWS	3		/* on screen; more scroll */
+
+static const char *def_key(int i)
+{
+	return defs[i].dir[0] ? defs[i].dir : defs[i].cmd;
+}
+
+static int cmp_def(const void *a, const void *b)
+{
+	return strcasecmp(((const struct app_def *)a)->name, ((const struct app_def *)b)->name);
+}
+
+static void scan_dir(const char *base)
+{
+	DIR *d = opendir(base);
+	struct dirent *e;
+	int first = ndefs;
+
+	if (!d)
+		return;
+	while ((e = readdir(d)) && ndefs < MAX_DEFS - 1) {
+		struct app_def *a = &defs[ndefs];
+		struct luakit_manifest m;
+		if (e->d_name[0] == '.' ||
+		    snprintf(a->dir, sizeof(a->dir), "%s/%s", base, e->d_name) >= (int)sizeof(a->dir) ||
+		    luakit_manifest(a->dir, &m))
+			continue;
+		memcpy(a->name, m.name, sizeof(a->name));
+		memcpy(a->icon, m.icon, sizeof(a->icon));
+		a->cmd[0] = 0;
+		ndefs++;
+	}
+	closedir(d);
+	qsort(defs + first, ndefs - first, sizeof(defs[0]), cmp_def);
+}
+
+/* the apps again if a folder of Lua apps changed (or appeared): 1 if so */
+static int scan_apps(void)
+{
+	static const char *const dirs[2] = { LUAKIT_APPS, LUAKIT_CARD };
+	static long long seen[2] = { -1, -1 };
+	int changed = 0;
+
+	for (int i = 0; i < 2; i++) {
+		struct stat st;
+		long long m = stat(dirs[i], &st) ? 0 : st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+		if (m != seen[i])
+			changed = 1;
+		seen[i] = m;
+	}
+	if (!changed)
+		return 0;
+	ndefs = sizeof(builtins) / sizeof(builtins[0]);
+	memcpy(defs, builtins, sizeof(builtins));
+	scan_dir(LUAKIT_APPS);
+	scan_dir(LUAKIT_CARD);
+	memset(&defs[ndefs], 0, sizeof(defs[0]));
+	snprintf(defs[ndefs].name, sizeof(defs[ndefs].name), "Console");
+	snprintf(defs[ndefs].icon, sizeof(defs[ndefs].icon), LV_SYMBOL_POWER);
+	ndefs++;
+	if (home_sel >= ndefs)
+		home_sel = ndefs - 1;
+	return 1;
+}
 
 static void home_paint(void)
 {
-	for (int i = 0; i < NDEFS; i++) {
-		int on = i == home_sel, running = 0;
-		for (int r = 0; r < SLOTS; r++)
-			if (runs[r].pid && runs[r].def == i)
+	int row = home_sel / COLS;
+
+	if (row < home_top)
+		home_top = row;
+	else if (row >= home_top + ROWS)
+		home_top = row - ROWS + 1;
+	for (int i = 0; i < ndefs; i++) {
+		int on = i == home_sel, running = 0, r = i / COLS - home_top;
+		for (int k = 0; k < SLOTS; k++)
+			if (runs[k].pid && !strcmp(runs[k].key, def_key(i)))
 				running = 1;
+		lv_obj_set_hidden(tiles[i], r < 0 || r >= ROWS);
+		lv_obj_set_pos(tiles[i], 4 + (i % COLS) * (TILE_W + GAP), GAP + r * (TILE_H + GAP));
 		/* an outline, drawn outside the tile: a border would take room inside it and move the icon */
 		lv_obj_set_style_outline_width(tiles[i], on ? 2 : 0, 0);
 		lv_obj_set_style_bg_color(tiles[i], on ? UI_SEL : UI_TILE, 0);
-		if (running)
-			lv_obj_set_hidden(tile_dot[i], false);
-		else
-			lv_obj_set_hidden(tile_dot[i], true);
+		lv_obj_set_hidden(tile_dot[i], !running);
 	}
 }
 
-static void home_build(void)
+static void tiles_build(void)
 {
-	home_scr = lv_display_get_screen_active(dmain);
-	ui_screen(home_scr);
-	for (int i = 0; i < NDEFS; i++) {
+	for (int i = 0; i < MAX_DEFS; i++)
+		if (tiles[i]) {
+			lv_obj_delete(tiles[i]);
+			tiles[i] = tile_dot[i] = NULL;
+		}
+	for (int i = 0; i < ndefs; i++) {
 		lv_obj_t *t = lv_obj_create(home_scr);
 		lv_obj_remove_style_all(t);
 		lv_obj_set_size(t, TILE_W, TILE_H);
-		lv_obj_set_pos(t, 4 + (i % COLS) * (TILE_W + GAP), GAP + (i / COLS) * (TILE_H + GAP));
 		lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
 		lv_obj_set_style_radius(t, 10, 0);
 		lv_obj_set_style_outline_color(t, UI_ACCENT, 0);
@@ -340,12 +419,15 @@ static void home_build(void)
 		lv_label_set_text(ic, defs[i].icon);
 		lv_obj_set_style_text_font(ic, &lv_font_montserrat_20, 0);
 		lv_obj_set_style_text_color(ic, UI_TEXT, 0);
-		lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 12);
+		lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 9);
 		lv_obj_t *nm = lv_label_create(t);
 		lv_label_set_text(nm, defs[i].name);
+		lv_obj_set_width(nm, TILE_W - 6);	/* long names end in dots, one line */
+		lv_label_set_long_mode(nm, LV_LABEL_LONG_MODE_DOTS);
+		lv_obj_set_style_text_align(nm, LV_TEXT_ALIGN_CENTER, 0);
 		lv_obj_set_style_text_font(nm, &lv_font_montserrat_12, 0);
 		lv_obj_set_style_text_color(nm, UI_TEXT, 0);
-		lv_obj_align(nm, LV_ALIGN_BOTTOM_MID, 0, -8);
+		lv_obj_align(nm, LV_ALIGN_BOTTOM_MID, 0, -6);
 		lv_obj_t *dot = lv_obj_create(t);	/* running */
 		lv_obj_remove_style_all(dot);
 		lv_obj_set_size(dot, 6, 6);
@@ -356,6 +438,14 @@ static void home_build(void)
 		tiles[i] = t;
 		tile_dot[i] = dot;
 	}
+}
+
+static void home_build(void)
+{
+	home_scr = lv_display_get_screen_active(dmain);
+	ui_screen(home_scr);
+	scan_apps();
+	tiles_build();
 	lv_obj_t *h = lv_label_create(home_scr);
 	lv_label_set_text(h, "WASD  move     Enter  open     " LV_SYMBOL_REFRESH "  apps");
 	lv_obj_set_style_text_font(h, &lv_font_montserrat_12, 0);
@@ -397,7 +487,7 @@ static void sw_paint(void)
 		lv_obj_set_style_outline_color(row, UI_ACCENT, 0);
 		lv_obj_set_style_outline_width(row, i == sw_sel ? 2 : 0, 0);
 		lv_obj_t *ic = lv_label_create(row);
-		lv_label_set_text(ic, defs[r->def].icon);
+		lv_label_set_text(ic, r->icon);
 		lv_obj_set_style_text_color(ic, UI_TEXT, 0);
 		lv_obj_align(ic, LV_ALIGN_LEFT_MID, 10, 0);
 		lv_obj_t *t = lv_label_create(row);
@@ -434,8 +524,11 @@ static void show_ui(void)
 
 	if (view == V_SWITCH)
 		sw_paint();
-	else
+	else {
+		if (scan_apps())	/* (an app was added or removed) */
+			tiles_build();
 		home_paint();
+	}
 	if (lv_display_get_screen_active(dmain) != scr)
 		lv_screen_load(scr);
 	lv_obj_invalidate(scr);
@@ -526,12 +619,12 @@ static void launch(int def)
 	struct run *r;
 	pid_t pid;
 
-	if (!defs[def].cmd) {
+	if (!defs[def].cmd[0] && !defs[def].dir[0]) {
 		quit_why(0, "Console");
 		return;
 	}
 	for (int i = 0; i < SLOTS; i++) {
-		if (runs[i].pid && runs[i].def == def) {	/* one of each: go to it */
+		if (runs[i].pid && !strcmp(runs[i].key, def_key(def))) {	/* one of each: go to it */
 			switch_to(i);
 			return;
 		}
@@ -573,13 +666,17 @@ static void launch(int def)
 		dup2(sv[1], 3);
 		setenv("MAINFRAME_FD", "3", 1);
 		setsid();
-		execlp(defs[def].cmd, defs[def].cmd, (char *)NULL);
+		if (defs[def].dir[0])
+			execlp("beat-lua", "beat-lua", defs[def].dir, (char *)NULL);
+		else
+			execlp(defs[def].cmd, defs[def].cmd, (char *)NULL);
 		_exit(127);
 	}
 	close(sv[1]);
 	r->sock = sv[0];
 	r->pid = pid;
-	r->def = def;
+	snprintf(r->key, sizeof(r->key), "%s", def_key(def));
+	memcpy(r->icon, defs[def].icon, sizeof(r->icon));
 	snprintf(r->title, sizeof(r->title), "%s", defs[def].name);
 	switch_to(slot);
 	return;
@@ -643,7 +740,7 @@ static void reap(void)
 			if (runs[i].pid == pid) {
 				if (WIFSIGNALED(st))
 					fprintf(stderr, "mainframe: %s ended by signal %d\n",
-						defs[runs[i].def].cmd, WTERMSIG(st));
+						runs[i].key, WTERMSIG(st));
 				drop_app(i);
 			}
 }
@@ -762,7 +859,9 @@ static void nav_key(unsigned code)
 		case KEY_ENTER: case KEY_SPACE:	launch(home_sel); return;
 		default: return;
 		}
-		if (s >= 0 && s < NDEFS && s != home_sel) {
+		if (s >= ndefs && s / COLS > home_sel / COLS)	/* down into a short last row */
+			s = ndefs - 1;
+		if (s >= 0 && s < ndefs && s != home_sel) {
 			home_sel = s;
 			home_paint();
 		}
