@@ -1,2 +1,2 @@
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/data/bin
 export PS1='\h:\w\$ '

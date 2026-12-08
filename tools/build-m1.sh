@@ -450,8 +450,10 @@ rootfs)
 	install -m 755 "$B/beat-run" "$R/sbin/beat-run"
 	# fastfetch (build step fastfetch), if built
 	[ -f "$B/fastfetch" ] && install -m 755 "$B/fastfetch" "$R/usr/bin/fastfetch"
-	# Lua, iperf3, OpenSSL (their own steps); openssl finds the CA bundle as cert.pem
-	for p in lua iperf3 openssl; do [ -f "$B/$p" ] && install -m 755 "$B/$p" "$R/usr/bin/$p"; done
+	# Lua and iperf3 (their own steps).  The openssl command (1.9 MB of the root)
+	# lives on the SD card's data disk instead, /data/bin/openssl (build/openssl);
+	# it finds the CA bundle as cert.pem
+	for p in lua iperf3; do [ -f "$B/$p" ] && install -m 755 "$B/$p" "$R/usr/bin/$p"; done
 	ln -sf certs/ca-certificates.crt "$R/etc/ssl/cert.pem"
 	# what the system is (fastfetch, scripts)
 	printf '%s\n' 'NAME="Beatnux"' 'ID=beatnux' 'PRETTY_NAME="Beatnux"' \

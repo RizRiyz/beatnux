@@ -32,7 +32,7 @@ virtio devices, so Linux uses its own mainline drivers for them.
 | Wi-Fi | `beat-wifi`: home networks and enterprise ones (PEAP/TTLS, e.g. eduroam), or an access point (WPA2/WPA3 or open) other devices can join |
 | Bluetooth | Classic and LE through BlueZ's small tools (`beat-bt`) |
 | Network | SSH and SFTP (dropbear), mDNS (`beatnux.local`), nftables firewall/NAT, WireGuard, IPv6 |
-| Programs | BusyBox, curl (HTTPS), OpenSSL, Lua 5.5, iperf3, fastfetch, the GPIO tools |
+| Programs | BusyBox, curl (HTTPS), Lua 5.5, iperf3, fastfetch, the GPIO tools; OpenSSL from the SD card (`/data/bin`) |
 | Reliability | Watchdog (`/dev/watchdog`), crash logs kept across a reset (`/var/crash`), why the last boot ended (`last_reset`) |
 | USB | The USB-C port as a keyboard for a computer (`beat-hid`). USB host (`beat-usb`) is built, but devices are not detected yet: the board's port doesn't supply proper 5 V. |
 
