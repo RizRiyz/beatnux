@@ -131,6 +131,7 @@ struct beat {
 	u8 held, oneshot;		/* BIT(KM_*) */
 	bool used[KM_COUNT];		/* another key went down while it was held */
 	unsigned long last_tap[KM_COUNT];
+	u8 tapped;			/* BIT(KM_*): tapped once, nothing since (a second tap locks) */
 	bool caps, symlock;
 	u16 down_code[4][10];		/* what each key sent, for its release */
 	u8 down_mods[4][10];		/* BIT(KM_SHIFT/CTRL/ALT) sent with it */
@@ -203,9 +204,20 @@ static void beat_key(struct beat *b, int row, int col, bool down)
 		b->held &= ~BIT(k->mod);
 		if (b->used[k->mod])
 			return;
-		/* a tap: twice is a lock (Shift: Caps Lock, Fn: symbols), once the next key */
-		if (time_before(jiffies, b->last_tap[k->mod] + BEAT_DOUBLE_TAP)) {
-			b->last_tap[k->mod] = 0;
+		/* the loop key tapped alone: the Windows/Command key (Mainframe's home) */
+		if (k->mod == KM_NAV) {
+			input_report_key(b->input, KEY_LEFTMETA, 1);
+			input_sync(b->input);
+			input_report_key(b->input, KEY_LEFTMETA, 0);
+			input_sync(b->input);
+			return;
+		}
+		/* a tap: twice in a row is a lock (Shift: Caps Lock, Fn: symbols), once the
+		 * next key.  "In a row": tapped, no other key since, and within 350 ms (a
+		 * zeroed last_tap is no use as "never": jiffies start just below 0) */
+		if ((b->tapped & BIT(k->mod)) &&
+		    time_before(jiffies, b->last_tap[k->mod] + BEAT_DOUBLE_TAP)) {
+			b->tapped &= ~BIT(k->mod);
 			b->oneshot &= ~BIT(k->mod);
 			if (k->mod == KM_SHIFT)
 				b->caps = !b->caps;
@@ -214,8 +226,8 @@ static void beat_key(struct beat *b, int row, int col, bool down)
 			return;
 		}
 		b->last_tap[k->mod] = jiffies;
-		if (k->mod != KM_NAV)	/* the loop key tapped alone: nothing here */
-			b->oneshot ^= BIT(k->mod);
+		b->tapped = BIT(k->mod);	/* (another modifier tapped in between: not "in a row") */
+		b->oneshot ^= BIT(k->mod);
 		return;
 	}
 
@@ -231,6 +243,7 @@ static void beat_key(struct beat *b, int row, int col, bool down)
 
 	mods = b->held | b->oneshot;
 	b->oneshot = 0;
+	b->tapped = 0;		/* a key in between: the next tap is a first tap again */
 	for (int m = 1; m < KM_COUNT; m++)
 		if (b->held & BIT(m))
 			b->used[m] = true;
@@ -310,6 +323,7 @@ static int beat_kbd_init(struct beat *b)
 	__set_bit(KEY_LEFTSHIFT, in->keybit);
 	__set_bit(KEY_LEFTCTRL, in->keybit);
 	__set_bit(KEY_LEFTALT, in->keybit);
+	__set_bit(KEY_LEFTMETA, in->keybit);
 	b->input = in;
 	return input_register_device(in);
 }
