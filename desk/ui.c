@@ -24,6 +24,7 @@ void ui_load(void)
 	if (loaded)
 		before = ui;
 	loaded = 1;
+	pref_reload();		/* (BM_PREFS: another process wrote it) */
 	pref_get("theme", "dark", mode, sizeof(mode));
 	pref_get("accent", "Blue", acc, sizeof(acc));
 	for (int i = 0; i < ui_naccents; i++)
@@ -97,21 +98,42 @@ void ui_clock(char *buf, size_t n, const struct tm *tm, int h24)
 
 /* ---- saved settings ---- */
 
+/* the file, read once (a row asks for a setting each time it is drawn) */
+static char cache[2048];
+static int cached;
+
+void pref_reload(void)
+{
+	cached = 0;
+}
+
+static const char *prefs_text(void)
+{
+	FILE *f;
+	size_t n = 0;
+
+	if (cached)
+		return cache;
+	if ((f = fopen(PREFS_FILE, "r"))) {
+		n = fread(cache, 1, sizeof(cache) - 1, f);
+		fclose(f);
+	}
+	cache[n] = 0;
+	cached = 1;
+	return cache;
+}
+
 const char *pref_get(const char *key, const char *def, char *buf, size_t n)
 {
-	char line[160];
 	size_t kl = strlen(key);
-	FILE *f = fopen(PREFS_FILE, "r");
+	const char *p = prefs_text();
 
 	snprintf(buf, n, "%s", def ? def : "");
-	while (f && fgets(line, sizeof(line), f))
-		if (!strncmp(line, key, kl) && line[kl] == '=') {
-			line[strcspn(line, "\n")] = 0;
-			snprintf(buf, n, "%s", line + kl + 1);
+	for (; *p; p += strcspn(p, "\n"), p += *p == '\n')
+		if (!strncmp(p, key, kl) && p[kl] == '=') {
+			snprintf(buf, n, "%.*s", (int)strcspn(p + kl + 1, "\n"), p + kl + 1);
 			break;
 		}
-	if (f)
-		fclose(f);
 	return buf;
 }
 
@@ -148,6 +170,7 @@ int pref_set(const char *key, const char *value)
 	}
 	fclose(f);
 	/* (rename: a reset never leaves half a file; the flash's UBIFS keeps it once synced) */
+	cached = 0;
 	if (rename(PREFS_FILE ".new", PREFS_FILE))
 		return -1;
 	sync();

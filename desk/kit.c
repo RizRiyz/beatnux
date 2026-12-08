@@ -220,7 +220,14 @@ int kit_list_key(struct kit_list *l, unsigned code)
 		s = l->n - 1;
 	if (s < 0)
 		s = 0;
-	if (s != l->sel) {
+	if (s == l->sel)
+		return 1;
+	if (s >= l->top && s < l->top + l->vis) {
+		/* still on screen: only the two rows' backgrounds change (no rows asked for again) */
+		lv_obj_set_style_bg_opa(l->rows[l->sel - l->top], LV_OPA_TRANSP, 0);
+		lv_obj_set_style_bg_opa(l->rows[s - l->top], LV_OPA_COVER, 0);
+		l->sel = s;
+	} else {
 		l->sel = s;
 		kit_list_refresh(l);
 	}

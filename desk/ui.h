@@ -65,5 +65,7 @@ int pref_int(const char *key, int def);
 /* set key (value NULL: remove it); written whole and synced; 0 or -1 */
 int pref_set(const char *key, const char *value);
 int pref_set_int(const char *key, int value);
+/* read the file again next time (another process wrote it) */
+void pref_reload(void);
 
 #endif

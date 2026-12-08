@@ -363,6 +363,7 @@ static void beat_fb_damage_area(struct fb_info *info, u32 x, u32 y, u32 w, u32 h
 	schedule_delayed_work(&b->fb_kick, 1);
 }
 
+/* write() (Mainframe: one write per update): no batching, hart 0 at once */
 static void beat_fb_damage_range(struct fb_info *info, off_t off, size_t len)
 {
 	struct beat *b = info->par;
@@ -370,7 +371,7 @@ static void beat_fb_damage_range(struct fb_info *info, off_t off, size_t len)
 	if (!len)
 		return;
 	beat_fb_mark(b, off / BEAT_FB_STRIDE, (off + len - 1) / BEAT_FB_STRIDE);
-	schedule_delayed_work(&b->fb_kick, 1);
+	mod_delayed_work(system_wq, &b->fb_kick, 0);
 }
 
 FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS(beat_fb, beat_fb_damage_range, beat_fb_damage_area)

@@ -113,6 +113,8 @@ void beat_app_prefs(struct beat_app *a, unsigned what)
 	send_msg(a, &m);
 }
 
+static int key_seen;		/* a key came: draw now, not at the next refresh tick */
+
 int beat_app_dispatch(struct beat_app *a)
 {
 	struct beat_msg m;
@@ -125,6 +127,8 @@ int beat_app_dispatch(struct beat_app *a)
 			close(fd);
 		switch (m.type) {
 		case BM_KEY:
+			if (m.b)
+				key_seen = 1;
 			if (a->on_key)
 				a->on_key(a, m.a, m.b, m.c);
 			break;
@@ -355,6 +359,10 @@ int beat_app_lvgl_run(struct beat_app *a)
 			return 0;
 		if ((p[0].revents & POLLIN) && beat_app_dispatch(a) < 0)
 			return 0;
+		if (key_seen) {		/* (LVGL would wait for its refresh timer, up to 15 ms) */
+			key_seen = 0;
+			lv_refr_now(NULL);
+		}
 		/* (a callback may unwatch: find each fd again) */
 		for (int i = 0; i < n; i++) {
 			if (!p[1 + i].revents)

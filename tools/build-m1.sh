@@ -392,9 +392,12 @@ openssl)
 desk)
 	# Mainframe, the desktop (desk/): one program with the shell and its apps,
 	# drawing with LVGL v9.6.0 (github.com/lvgl/lvgl; sha256 below).
-	# LVGL is built once into a static library, again when desk/lv_conf.h changes
+	# LVGL is built once into a static library, again when desk/lv_conf.h or
+	# its flags change.  -O2, not -Os: drawing is where the time goes
 	LV=/br/beat-linux/lvgl
-	if [ ! -f $LV/liblvgl.a ] || [ $W/desk/lv_conf.h -nt $LV/liblvgl.a ]; then
+	LVFLAGS="${SM%%-Os*}-O2${SM#*-Os}"
+	if [ ! -f $LV/liblvgl.a ] || [ $W/desk/lv_conf.h -nt $LV/liblvgl.a ] ||
+	   [ "$(cat $LV/flags 2>/dev/null)" != "$LVFLAGS" ]; then
 		echo "b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df  /br/dl/lvgl/lvgl-9.6.0.tar.gz" | sha256sum -c -
 		rm -rf $LV && mkdir -p $LV/obj
 		tar xzf /br/dl/lvgl/lvgl-9.6.0.tar.gz -C $LV --strip-components=1 \
@@ -404,10 +407,11 @@ desk)
 		i=0
 		while read -r f; do
 			i=$((i + 1))
-			echo "${X}gcc $SM -w -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV -c $f -o $LV/obj/$i.o"
+			echo "${X}gcc $LVFLAGS -w -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV -c $f -o $LV/obj/$i.o"
 		done < $LV/files > $LV/cmds
 		xargs -P "$J" -I{} sh -c '{}' < $LV/cmds > $LV/build.log 2>&1 || { grep -m5 -A3 error $LV/build.log; exit 1; }
 		${X}gcc-ar rcs $LV/liblvgl.a $LV/obj/*.o
+		echo "$LVFLAGS" > $LV/flags
 	fi
 	${X}gcc $SM $SMLD -Wall -Wextra -Wno-unused-parameter -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV \
 		-o "$B/mainframe" $W/desk/main.c $W/desk/shell.c $W/desk/app.c $W/desk/term.c \
