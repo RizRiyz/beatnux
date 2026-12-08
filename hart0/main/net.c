@@ -646,6 +646,14 @@ static void on_up(void)
 	set_state(BEAT_WIFI_CONNECTED);
 }
 
+/* The network refused the password: trying it again gets the same answer
+ * (~7 s each); a new connection stops at once, "wrong password" */
+static bool key_refused(uint32_t reason)
+{
+	return reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_AUTH_FAIL ||
+	       reason == WIFI_REASON_HANDSHAKE_TIMEOUT;
+}
+
 static void on_down(void)
 {
 	bool was = s_sta.link;
@@ -665,7 +673,7 @@ static void on_down(void)
 			s_backoff = BACKOFF_MAX_S;
 		set_state(BEAT_WIFI_CONNECTING);
 		esp_timer_start_once(s_retry, (uint64_t)s_backoff * 1000000);
-	} else if (++s_tries < TRIES) {
+	} else if (++s_tries < TRIES && !key_refused(s_reason)) {
 		esp_wifi_connect();
 	} else {
 		s_want = false;
