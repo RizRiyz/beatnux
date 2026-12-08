@@ -1,7 +1,7 @@
 #!/bin/sh
-# udhcpc runs this on each lease event; it sets eth0's address, the default
+# udhcpc runs this on each lease event; it sets wlan0's address, the default
 # route and the name servers (/etc/resolv.conf links to /tmp), and sets the clock
-# once (beat-clock: HTTPS needs the date).  IPv4 only: eth0's IPv6 addresses
+# once (beat-clock: HTTPS needs the date).  IPv4 only: wlan0's IPv6 addresses
 # (link-local, SLAAC) are the kernel's and stay.
 case "$1" in
 deconfig)

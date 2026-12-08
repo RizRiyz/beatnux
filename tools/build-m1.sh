@@ -415,7 +415,7 @@ desk)
 	fi
 	${X}gcc $SM $SMLD -Wall -Wextra -Wno-unused-parameter -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV \
 		-o "$B/mainframe" $W/desk/main.c $W/desk/shell.c $W/desk/app.c $W/desk/term.c \
-		$W/desk/kit.c $W/desk/ui.c $W/desk/settings.c $W/desk/files.c $LV/liblvgl.a -lutil
+		$W/desk/kit.c $W/desk/ui.c $W/desk/settings.c $W/desk/files.c $W/rootfs/wlan.c $LV/liblvgl.a -lutil
 	${X}strip "$B/mainframe"
 	ls -l "$B/mainframe"
 	;;
@@ -474,6 +474,12 @@ rootfs)
 	${X}strip "$B/beat-usb"
 	install -m 755 "$B/beat-usb" "$R/usr/bin/beat-usb"
 	mkdir -p "$R/media/usb"
+	# the Wi-Fi station through nl80211 (rootfs/beat-wlan.c, wlan.c); DHCP follows
+	# wlan0's link (ifplugd runs the action)
+	${X}gcc $SM $SMLD -Wall -Wextra -o "$B/beat-wlan" $W/rootfs/beat-wlan.c $W/rootfs/wlan.c
+	${X}strip "$B/beat-wlan"
+	install -m 755 "$B/beat-wlan" "$R/usr/bin/beat-wlan"
+	install -m 755 $W/rootfs/wlan.action "$R/usr/share/udhcpc/wlan.action"
 	# init's shells with Ctrl-C working (rootfs/beat-run.c)
 	${X}gcc $SM $SMLD -Wall -Wextra -o "$B/beat-run" $W/rootfs/beat-run.c
 	${X}strip "$B/beat-run"
@@ -520,7 +526,7 @@ rootfs)
 kernel)
 	cd $K
 	# our driver and the link header live in the repo: copy what changed into the tree
-	for f in beat-link.c Kconfig Makefile; do
+	for f in beat-link.c beat-wlan.c beat.h Kconfig Makefile; do
 		cmp -s $W/kernel/drivers/beat/$f drivers/soc/beat/$f || cp $W/kernel/drivers/beat/$f drivers/soc/beat/$f
 	done
 	cmp -s $W/include/beat_link.h drivers/soc/beat/beat_link.h || cp $W/include/beat_link.h drivers/soc/beat/beat_link.h

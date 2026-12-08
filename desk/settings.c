@@ -1,12 +1,16 @@
-/* Settings: Mainframe's built-in settings app.  It works through the
- * system's own tools (beat-wifi, beat-bt, beat-clock) and the board's sysfs
- * files, so what it does is what those do from Terminal; Mainframe's own
- * settings (theme, screen, keys, clock) go to /etc/mainframe.conf and the
- * shell is told (BM_PREFS).
+/* Settings: Mainframe's built-in settings app.  Wi-Fi goes through the
+ * kernel's Wi-Fi interface (nl80211: rootfs/wlan.c, as beat-wlan); the rest
+ * through the system's own tools (beat-wifi for the hotspot, beat-bt,
+ * beat-clock) and the board's sysfs files, so what it does is what those do
+ * from Terminal.  Mainframe's own settings (theme, screen, keys, clock) go to
+ * /etc/mainframe.conf and the shell is told (BM_PREFS).
  *
- * Passwords (Wi-Fi, the hotspot) are typed here, on the board, and go to
- * beat-wifi on its stdin: never on a command line, never kept here. */
+ * Passwords are typed here, on the board.  A Wi-Fi password goes to the
+ * kernel and is saved (/etc/wifi.conf, root only) once the join worked; the
+ * hotspot's goes to beat-wifi on its stdin, never on a command line. */
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <stdint.h>
@@ -23,6 +27,7 @@
 #include <linux/input-event-codes.h>
 #include "kit.h"
 #include "ui.h"
+#include "../rootfs/wlan.h"
 
 #define LINK "/sys/bus/platform/devices/50e00000.beat-link/"
 #define TZ_FILE "/etc/TZ"
@@ -32,17 +37,50 @@ static struct beat_app app;
 
 /* ---- small helpers ---- */
 
+static long long mono_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+/* The first line of a small file (sysfs, /etc), kept for 300 ms: drawing a
+ * page asks for the same few files many times, and each open costs. */
+#define NCACHE 24
+static struct { char path[64], line[96]; long long at; } lines[NCACHE];
+static int next_line;
+
+static void forget_lines(void)
+{
+	for (int i = 0; i < NCACHE; i++)
+		lines[i].path[0] = 0;
+}
+
 static void read_line(const char *path, char *buf, size_t n)
 {
-	FILE *f = fopen(path, "r");
+	long long now = mono_ms();
+	FILE *f;
+	int i;
 
+	for (i = 0; i < NCACHE; i++)
+		if (!strcmp(lines[i].path, path) && now - lines[i].at < 300) {
+			snprintf(buf, n, "%s", lines[i].line);
+			return;
+		}
 	buf[0] = 0;
-	if (f) {
+	if ((f = fopen(path, "r"))) {
 		if (!fgets(buf, n, f))
 			buf[0] = 0;
 		fclose(f);
 	}
 	buf[strcspn(buf, "\n")] = 0;
+	if (strlen(path) < sizeof(lines[0].path)) {
+		i = next_line++ % NCACHE;
+		snprintf(lines[i].path, sizeof(lines[i].path), "%s", path);
+		snprintf(lines[i].line, sizeof(lines[i].line), "%s", buf);
+		lines[i].at = now;
+	}
 }
 
 static int write_str(const char *path, const char *s)
@@ -50,6 +88,7 @@ static int write_str(const char *path, const char *s)
 	FILE *f = fopen(path, "w");
 	int ok;
 
+	forget_lines();
 	if (!f)
 		return -1;
 	ok = fputs(s, f) >= 0;
@@ -89,12 +128,18 @@ static void disk(const char *path, char *buf, size_t n)
 	snprintf(buf, n, "%s free of %s", a, b);
 }
 
-static int mounted(const char *dir)
+static int mounted(const char *dir)	/* (only /data is asked: kept for 2 s) */
 {
+	static long long at = -10000;
+	static int m;
 	char line[256], pat[64];
-	int m = 0;
-	FILE *f = fopen("/proc/mounts", "r");
+	FILE *f;
 
+	if (mono_ms() - at < 2000)
+		return m;
+	at = mono_ms();
+	m = 0;
+	f = fopen("/proc/mounts", "r");
 	snprintf(pat, sizeof(pat), " %s ", dir);
 	while (f && fgets(line, sizeof(line), f))
 		if (strstr(line, pat))
@@ -229,6 +274,7 @@ static int cur = P_MAIN;
 static lv_obj_t *foot;			/* the bottom line: the page's keys, or news */
 static lv_timer_t *foot_timer;
 static int busy;			/* a command is running (one at a time) */
+static int wjob;			/* a Wi-Fi scan or join is running (WJ_*) */
 static int news;			/* the bottom line says something, not the keys */
 
 static void show(int p);
@@ -296,7 +342,7 @@ static void disarm(void)
 /* run a command in the background, saying what it does meanwhile */
 static int run(const char *const argv[], const char *input, kit_done_fn done, void *ud, const char *doing)
 {
-	if (busy) {
+	if (busy || wjob) {
 		say("Still working: a moment...", 2);
 		return -1;
 	}
@@ -317,6 +363,7 @@ static void job_end(int status, char *out, const char *(*explain)(const char *))
 	const char *l;
 
 	busy = 0;
+	forget_lines();		/* the command changed things: read them again */
 	refresh();
 	if (status == 0) {
 		foot_hint();
@@ -348,34 +395,52 @@ static void choice(char *d, size_t dn, const char *value)
 	snprintf(d, dn, LV_SYMBOL_LEFT "  %s  " LV_SYMBOL_RIGHT, value);
 }
 
-/* ---- Wi-Fi ---- */
+/* ---- Wi-Fi: wlan0 through nl80211 (rootfs/wlan.c), the hotspot through beat-wifi ---- */
 
-/* the driver: "off", "idle", "scanning", "connecting NAME", "connected -56 dBm NAME", "failed, reason N" */
-static void wifi_state(char *buf, size_t n)
+static struct wlan wl;
+static int wl_open;			/* wl is open (wlan0 exists) */
+static struct wlan_link wlk;		/* the link, read at most every 300 ms */
+static long long wlk_at;
+
+/* what a scan or a join is waiting for (events, in wl_tick) */
+enum { WJ_NONE, WJ_SCAN, WJ_JOIN, WJ_ADDR };
+static long long wjob_until;
+static lv_timer_t *wl_timer;
+
+static const struct wlan_link *wl_link(void)
 {
-	read_line(LINK "wifi", buf, n);
+	long long now = mono_ms();
+
+	if (!wl_open)
+		wl_open = wlan_open(&wl) == 0;
+	if (wl_open && now - wlk_at > 300) {
+		if (wlan_get_link(&wl, &wlk) < 0)
+			memset(&wlk, 0, sizeof(wlk));
+		wlk_at = now;
+	}
+	return &wlk;
+}
+
+static void wl_forget(void)
+{
+	wlk_at = 0;
 }
 
 static int wifi_radio_on(void)
 {
-	char st[96];
-
-	wifi_state(st, sizeof(st));
-	return st[0] && strcmp(st, "off");
+	return wl_link()->up;
 }
 
 static int wifi_connected(char *name, size_t n, int *rssi)
 {
-	char st[96], *p;
+	const struct wlan_link *l = wl_link();
 
-	wifi_state(st, sizeof(st));
-	if (strncmp(st, "connected ", 10))
+	if (!l->joined)
 		return 0;
-	if (rssi)
-		*rssi = atoi(st + 10);
-	p = strstr(st, "dBm ");
 	if (name)
-		snprintf(name, n, "%s", p ? p + 4 : "");
+		snprintf(name, n, "%s", l->ssid);
+	if (rssi)
+		*rssi = l->rssi;
 	return 1;
 }
 
@@ -416,21 +481,17 @@ static int saved_network(char *buf, size_t n)
 	return saved_name("/etc/wifi-eap.conf", buf, n) || saved_name("/etc/wifi.conf", buf, n);
 }
 
-/* hart 0's reasons (its Wi-Fi driver's numbers) in words */
+/* an enterprise join (beat-wifi on): hart 0's reasons in words */
 static const char *wifi_explain(const char *l)
 {
 	static char msg[96];
 	const char *r = strstr(l, "reason ");
 	int n = r ? atoi(r + 7) : -1;
 
-	if (strstr(l, "connecting"))
-		return "No answer from the network. Is it in range?";
-	if (n == 15 || n == 204 || n == 202 || n == 2)
-		return "Could not join: is the password right?";
+	if (n == 15 || n == 204 || n == 202 || n == 2 || n == 23)
+		return "Could not join: is the login right?";
 	if (n == 201 || n == 210 || n == 211 || n == 212)
 		return "That network is not in range now.";
-	if (n == 203 || n == 205 || n == 200)
-		return "The network did not let the board join.";
 	if (n >= 0) {
 		snprintf(msg, sizeof(msg), "Could not join (reason %d).", n);
 		return msg;
@@ -438,16 +499,19 @@ static const char *wifi_explain(const char *l)
 	return l;
 }
 
+static char join_ssid[33];
+static char join_pass[64];
+static int join_save;			/* a new network: save it once joined */
+
 static void wifi_short(char *buf, size_t n)
 {
-	char st[96];
+	const struct wlan_link *l = wl_link();
 
-	wifi_state(st, sizeof(st));
-	if (wifi_connected(buf, n, NULL))
-		return;
-	if (!strncmp(st, "connecting", 10))
-		snprintf(buf, n, "Connecting...");
-	else if (!wifi_radio_on())
+	if (wjob == WJ_JOIN)
+		snprintf(buf, n, "Joining...");
+	else if (l->joined)
+		snprintf(buf, n, "%s", l->ssid);
+	else if (!l->up)
 		snprintf(buf, n, "Off");
 	else
 		snprintf(buf, n, "Not connected");
@@ -455,8 +519,8 @@ static void wifi_short(char *buf, size_t n)
 
 /* networks from the last scan */
 struct net {
-	int rssi;
-	char auth[16], ssid[33];
+	int rssi, sec;
+	char ssid[33];
 };
 static struct net nets[32];
 static int nnets;
@@ -468,27 +532,28 @@ static const char *const wifi_items[] = {
 
 static void wifi_row(void *ud, int i, const char **icon, char *t, size_t tn, char *d, size_t dn)
 {
-	char st[96], name[40];
-	int rssi = 0, clients = 0;
+	const struct wlan_link *l = wl_link();
+	int clients = 0;
 
 	(void)ud;
 	snprintf(t, tn, "%s", wifi_items[i]);
-	wifi_state(st, sizeof(st));
 	switch (i) {
 	case W_ONOFF:
 		*icon = LV_SYMBOL_WIFI;
-		choice(d, dn, !wifi_radio_on() ? "Off" : !strncmp(st, "connecting", 10) ? "Joining" : "On");
+		choice(d, dn, !l->up ? "Off" : wjob == WJ_JOIN ? "Joining" : "On");
 		break;
 	case W_NETWORK:
-		if (wifi_connected(name, sizeof(name), &rssi))
-			snprintf(d, dn, "%.24s, %s", name, signal_word(rssi));
+		if (l->joined && !l->carrier)
+			snprintf(d, dn, "%.22s, reconnecting", l->ssid);
+		else if (l->joined)
+			snprintf(d, dn, "%.24s, %s", l->ssid, signal_word(l->rssi));
 		else
 			wifi_short(d, dn);
 		break;
 	case W_ADDRESS:
-		ip_of("eth0", d, dn);
+		ip_of(WLAN_IF, d, dn);
 		if (!d[0])
-			snprintf(d, dn, "-");
+			snprintf(d, dn, wjob == WJ_ADDR ? "Getting one..." : "-");
 		break;
 	case W_FIND:
 		*icon = LV_SYMBOL_REFRESH;
@@ -507,86 +572,179 @@ static void wifi_row(void *ud, int i, const char **icon, char *t, size_t tn, cha
 	}
 }
 
-static void scan_done(int status, char *out, void *ud)
+/* the network, for next boot: name and password, readable by root only */
+static void join_remember(void)
 {
-	char *l, *save = NULL;
+	FILE *f;
+	int fd = open("/etc/wifi.conf.new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 
-	(void)ud;
-	nnets = 0;
-	if (status != 0) {
-		job_end(status, out, NULL);
-		say("The radio did not answer the scan. Try again.", 5);
+	if (fd < 0 || !(f = fdopen(fd, "w"))) {
+		if (fd >= 0)
+			close(fd);
 		return;
 	}
-	/* "  dBm  ch  security   name", then "  -56   6  wpa2       Home" (strongest first) */
-	for (l = strtok_r(out, "\n", &save); l && nnets < 32; l = strtok_r(NULL, "\n", &save)) {
-		char *p = l, *e;
-		long rssi = strtol(p, &e, 10);
-		if (e == p)
-			continue;	/* the header */
-		strtol(e, &p, 10);	/* the channel */
-		while (*p == ' ')
-			p++;
-		size_t al = strcspn(p, " ");
-		struct net *n = &nets[nnets];
-		n->rssi = rssi;
-		snprintf(n->auth, sizeof(n->auth), "%.*s", (int)al, p);
-		p += al;
-		while (*p == ' ')
-			p++;
-		if (!*p)
-			continue;	/* hidden networks have no name */
-		int dup = 0;	/* one row per name: the strongest (it came first) */
-		for (int k = 0; k < nnets; k++)
-			if (!strcmp(nets[k].ssid, p))
-				dup = 1;
-		if (dup)
-			continue;
-		snprintf(n->ssid, sizeof(n->ssid), "%s", p);
+	fprintf(f, "%s\n%s\n", join_ssid, join_pass);
+	fflush(f);
+	fsync(fd);
+	fclose(f);
+	unlink("/etc/wifi-eap.conf");	/* (one saved network) */
+	rename("/etc/wifi.conf.new", "/etc/wifi.conf");
+	sync();
+}
+
+static void wjob_start(int job, int secs)
+{
+	struct wlan_ev ev;
+
+	if (job == WJ_SCAN || job == WJ_JOIN)
+		while (wlan_event(&wl, &ev) > 0)
+			;	/* (old news: a scan or a join from elsewhere) */
+	wjob = job;
+	wjob_until = mono_ms() + secs * 1000LL;
+	wl_forget();		/* (the radio may have just come on) */
+	lv_timer_resume(wl_timer);
+}
+
+static void wjob_end(void)
+{
+	wjob = WJ_NONE;
+	memset(join_pass, 0, sizeof(join_pass));
+	lv_timer_pause(wl_timer);
+	wl_forget();
+	forget_lines();
+	refresh();
+}
+
+static void scan_results(void)
+{
+	struct wlan_net found[32];
+	int n = wlan_results(&wl, found, 32);
+
+	nnets = 0;
+	for (int i = 0; i < n; i++) {
+		nets[nnets].rssi = found[i].rssi;
+		nets[nnets].sec = found[i].sec;
+		snprintf(nets[nnets].ssid, sizeof(nets[nnets].ssid), "%s", found[i].ssid);
 		nnets++;
 	}
-	busy = 0;
 	kit_list_set_count(pages[P_NETS].list, nnets);
 	kit_list_set_sel(pages[P_NETS].list, 0);
-	show(P_NETS);
+}
+
+static void wl_tick(lv_timer_t *t)
+{
+	struct wlan_ev ev;
+	char msg[96], ip[40];
+
+	(void)t;
+	while (wlan_event(&wl, &ev) > 0) {
+		wl_forget();
+		if (wjob == WJ_SCAN && (ev.type == WLAN_EV_SCAN_DONE || ev.type == WLAN_EV_SCAN_FAILED)) {
+			wjob_end();
+			scan_results();
+			foot_hint();
+			show(P_NETS);
+			if (ev.type == WLAN_EV_SCAN_FAILED)
+				say("The scan was cut short: these are the networks found.", 5);
+			return;
+		}
+		if (wjob == WJ_JOIN && ev.type == WLAN_EV_JOINED) {
+			if (join_save)
+				join_remember();
+			memset(join_pass, 0, sizeof(join_pass));
+			wjob_start(WJ_ADDR, 15);
+			snprintf(msg, sizeof(msg), "Joined %.30s. Getting an address...", join_ssid);
+			say(msg, 0);
+			if (cur == P_NETS)
+				show(P_WIFI);
+			refresh();
+		} else if (wjob == WJ_JOIN && ev.type == WLAN_EV_JOIN_FAILED) {
+			if (ev.status == 15)
+				snprintf(msg, sizeof(msg), "Wrong password for %.30s.", join_ssid);
+			else if (ev.status == -1 && ev.timeout)
+				snprintf(msg, sizeof(msg), "%.30s is not in range now.", join_ssid);
+			else
+				snprintf(msg, sizeof(msg), "Could not join %.30s: %s.", join_ssid, wlan_why(&ev));
+			wjob_end();
+			say(msg, 0);	/* (until a key) */
+			return;
+		} else if (ev.type == WLAN_EV_LEFT && ev.by_ap && wjob == WJ_NONE) {
+			say("The network sent the board away.", 5);
+		}
+	}
+	if (wjob == WJ_ADDR) {
+		ip_of(WLAN_IF, ip, sizeof(ip));
+		if (ip[0]) {
+			snprintf(msg, sizeof(msg), "Connected to %.30s: %s", join_ssid, ip);
+			wjob_end();
+			say(msg, 6);
+			return;
+		}
+	}
+	if (wjob != WJ_NONE && mono_ms() > wjob_until) {
+		int was = wjob;
+
+		wjob_end();
+		if (was == WJ_SCAN)
+			say("The radio did not answer the scan. Try again.", 5);
+		else if (was == WJ_JOIN)
+			say("No answer from the network. Is it in range?", 0);
+		else
+			say("Joined, but no address yet (DHCP keeps trying).", 6);
+	}
+}
+
+static int wifi_busy(void)
+{
+	if (!busy && wjob == WJ_NONE)
+		return 0;
+	say("Still working: a moment...", 2);
+	return 1;
 }
 
 static void wifi_scan(void)
 {
-	static const char *const argv[] = { "beat-wifi", "scan", NULL };
+	int e;
 
-	run(argv, NULL, scan_done, NULL, "Finding networks...");
-}
-
-static char join_ssid[33];
-static char join_pass[64];
-
-static void join_done(int status, char *out, void *ud)
-{
-	char msg[64];
-
-	(void)ud;
-	job_end(status, out, wifi_explain);
-	if (status == 0) {
-		show(P_WIFI);	/* (the address shows when DHCP brings it) */
-		snprintf(msg, sizeof(msg), "Joined %.30s; remembered for next boot.", join_ssid);
-		say(msg, 5);
+	if (wifi_busy())
+		return;
+	wl_link();
+	if (!wl_open) {
+		say("No Wi-Fi card (wlan0).", 5);
+		return;
 	}
+	if ((e = wlan_scan(&wl)) < 0) {
+		say(strerror(-e), 5);
+		return;
+	}
+	wjob_start(WJ_SCAN, 15);
+	say("Finding networks...", 0);
+	refresh();
 }
 
-/* join; the network is remembered (Saved network: forget it) */
-static void join_go(void)
+/* join join_ssid with join_pass (wiped once the answer comes) */
+static void join_go(int save)
 {
-	static const char *argv[] = { "beat-wifi", "connect", join_ssid, NULL };
-	char input[80];
 	char msg[64];
+	int e;
 
-	/* beat-wifi connect reads the password, then asks whether to keep it */
-	snprintf(input, sizeof(input), "%s\ny\n", join_pass);
-	memset(join_pass, 0, sizeof(join_pass));
+	if (wifi_busy())
+		return;
+	wl_link();
+	if (!wl_open) {
+		say("No Wi-Fi card (wlan0).", 5);
+		return;
+	}
+	join_save = save;
+	wjob_start(WJ_JOIN, 50);
+	if ((e = wlan_connect(&wl, join_ssid, join_pass[0] ? join_pass : NULL)) < 0) {
+		wjob_end();
+		say(e == -EINVAL ? "That name or password is not one Wi-Fi takes." : strerror(-e), 5);
+		return;
+	}
 	snprintf(msg, sizeof(msg), "Joining %.30s...", join_ssid);
-	run(argv, input, join_done, NULL, msg);
-	memset(input, 0, sizeof(input));
+	say(msg, 0);
+	refresh();
 }
 
 static void join_password(const char *text, void *ud)
@@ -599,7 +757,7 @@ static void join_password(const char *text, void *ud)
 		return;
 	}
 	snprintf(join_pass, sizeof(join_pass), "%s", text);
-	join_go();
+	join_go(1);
 }
 
 static void nets_row(void *ud, int i, const char **icon, char *t, size_t tn, char *d, size_t dn)
@@ -611,61 +769,88 @@ static void nets_row(void *ud, int i, const char **icon, char *t, size_t tn, cha
 	snprintf(t, tn, "%s", nets[i].ssid);
 	if (wifi_connected(now_on, sizeof(now_on), NULL) && !strcmp(now_on, nets[i].ssid))
 		snprintf(d, dn, "connected");
+	else if (wjob == WJ_JOIN && !strcmp(join_ssid, nets[i].ssid))
+		snprintf(d, dn, "joining...");
 	else
-		snprintf(d, dn, "%s%s", signal_word(nets[i].rssi), strcmp(nets[i].auth, "open") ? "" : ", open");
+		snprintf(d, dn, "%s, %s", signal_word(nets[i].rssi), wlan_sec_name(nets[i].sec));
 }
 
 static void nets_enter(int i)
 {
 	char title[80];
 
-	snprintf(join_ssid, sizeof(join_ssid), "%s", nets[i].ssid);
-	if (strstr(nets[i].auth, "ent")) {
+	if (nets[i].sec & WLAN_S_ENT) {
 		say("Work/school network: use beat-wifi connect-eap", 6);
 		return;
 	}
-	if (!strcmp(nets[i].auth, "wep")) {
+	if (nets[i].sec == WLAN_S_WEP) {
 		say("WEP is not safe and not supported.", 5);
 		return;
 	}
-	if (!strcmp(nets[i].auth, "open")) {
+	snprintf(join_ssid, sizeof(join_ssid), "%s", nets[i].ssid);
+	if (!nets[i].sec) {
 		if (armed(i, "join this open network"))
-			join_pass[0] = 0, join_go();
+			join_pass[0] = 0, join_go(1);
 		return;
 	}
 	snprintf(title, sizeof(title), "Password for %.40s", join_ssid);
 	kit_input(title, "", 1, join_password, NULL);
 }
 
+/* the saved network (/etc/wifi.conf: name, password), joined */
+static int join_saved(void)
+{
+	FILE *f = fopen("/etc/wifi.conf", "r");
+	int ok = 0;
+
+	if (!f)
+		return 0;
+	if (fgets(join_ssid, sizeof(join_ssid), f)) {
+		join_ssid[strcspn(join_ssid, "\n")] = 0;
+		if (!fgets(join_pass, sizeof(join_pass), f))
+			join_pass[0] = 0;
+		join_pass[strcspn(join_pass, "\n")] = 0;
+		ok = join_ssid[0] != 0;
+	}
+	fclose(f);
+	if (ok)
+		join_go(0);
+	else
+		memset(join_pass, 0, sizeof(join_pass));
+	return ok;
+}
+
 static void wifi_power(int on)
 {
-	static const char *const up[] = { "beat-wifi", "on", NULL };
+	static const char *const eap[] = { "beat-wifi", "on", NULL };
 	static const char *const down[] = { "beat-wifi", "off", NULL };
 	char name[40], msg[64];
 
 	if (!on) {
+		if (wjob != WJ_NONE)
+			wjob_end();
 		run(down, NULL, cmd_done, NULL, ap_on(NULL) ? "Turning Wi-Fi and the hotspot off..." :
 		    "Turning Wi-Fi off...");
-	} else if (saved_network(name, sizeof(name))) {
+	} else if (exists("/etc/wifi-eap.conf") && saved_network(name, sizeof(name))) {
 		snprintf(msg, sizeof(msg), "Joining %.30s...", name);
-		run(up, NULL, cmd_done, (void *)wifi_explain, msg);
-	} else
+		run(eap, NULL, cmd_done, (void *)wifi_explain, msg);
+	} else if (!join_saved()) {
+		wlan_set_up(&wl, 1);
 		wifi_scan();	/* nothing saved: pick one */
+	}
 }
 
 static int wifi_adjust(int i, int dir)
 {
-	char st[96];
 	int on = wifi_radio_on();
 
 	if (i != W_ONOFF)
 		return 0;
-	wifi_state(st, sizeof(st));
 	if (dir == NEXT)
 		wifi_power(!on);
 	else if (dir < 0 && on)
 		wifi_power(0);
-	else if (dir > 0 && !wifi_connected(NULL, 0, NULL) && strncmp(st, "connecting", 10))
+	else if (dir > 0 && !wifi_connected(NULL, 0, NULL) && wjob == WJ_NONE)
 		wifi_power(1);	/* (on but not joined: join the saved one) */
 	return 1;
 }
@@ -1789,6 +1974,8 @@ int settings_main(int argc, char **argv)
 	foot_timer = lv_timer_create(foot_restore, 4000, NULL);
 	lv_timer_pause(foot_timer);
 	live = lv_timer_create(live_tick, 1000, NULL);
+	wl_timer = lv_timer_create(wl_tick, 100, NULL);
+	lv_timer_pause(wl_timer);
 	bt_reload();
 	show(P_MAIN);
 	return beat_app_lvgl_run(&app);

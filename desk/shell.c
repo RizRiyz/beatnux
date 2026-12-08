@@ -37,6 +37,8 @@
 #include <sys/wait.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include "lvgl.h"
 #include "proto.h"
 #include "ui.h"
@@ -188,11 +190,24 @@ static int open_keyboard(void)
 
 /* ---- the status bar ---- */
 
-/* joined a network, or the hotspot is on */
+/* the network's cards' links (rtnetlink): the bar follows them at once */
+static int net_watch(void)
+{
+	struct sockaddr_nl sa = { .nl_family = AF_NETLINK, .nl_groups = RTMGRP_LINK };
+	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+
+	if (fd >= 0 && bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
+/* Wi-Fi in use: wlan0 has a link (joined, frames flowing), or the hotspot is on */
 static int wifi_up(void)
 {
-	char st[16] = "", ap[8] = "";
-	FILE *f = fopen(LINK "wifi", "r");
+	char st[8] = "", ap[8] = "";
+	FILE *f = fopen("/sys/class/net/wlan0/operstate", "r");
 
 	if (f) {
 		if (!fgets(st, sizeof(st), f))
@@ -204,7 +219,7 @@ static int wifi_up(void)
 			ap[0] = 0;
 		fclose(f);
 	}
-	return !strncmp(st, "connected", 9) || !strncmp(ap, "on ", 3);
+	return !strncmp(st, "up", 2) || !strncmp(ap, "on ", 3);
 }
 
 static int data_mounted(void)
@@ -682,6 +697,7 @@ static void prefs_apply(void)
 	/* key repeat: delay, period (ms); a delay of 0 turns it off */
 	unsigned int rep[2] = { 250, 33 };
 
+	pref_reload();
 	clock24 = pref_int("clock24", 1);
 	dark_after = pref_int("screen_off", 120);
 	pref_get("key_repeat", "normal", r, sizeof(r));
@@ -930,12 +946,13 @@ int shell_main(int argc, char **argv)
 		unsetenv("MAINFRAME_KEYFIFO");
 	}
 
-	struct pollfd p[3 + SLOTS];
+	struct pollfd p[4 + SLOTS];
+	int netfd = net_watch();
 	long long next_minute = now_ms() + ms_to_next_minute();
 	for (;;) {
 		uint32_t lv = lv_timer_handler();
 		long long now = now_ms(), deadline = next_minute;
-		int np = 3, map[SLOTS];
+		int np = 4, map[SLOTS];
 
 		for (int i = 0; i < SLOTS; i++) {
 			if (!runs[i].pid)
@@ -949,7 +966,7 @@ int shell_main(int argc, char **argv)
 			if (runs[i].sock >= 0) {
 				p[np].fd = runs[i].sock;
 				p[np].events = POLLIN;
-				map[np - 3] = i;
+				map[np - 4] = i;
 				np++;
 			}
 		}
@@ -966,6 +983,8 @@ int shell_main(int argc, char **argv)
 		p[1].events = POLLIN;
 		p[2].fd = testfd;	/* (-1: ignored) */
 		p[2].events = POLLIN;
+		p[3].fd = netfd;	/* (-1: ignored) */
+		p[3].events = POLLIN;
 		if (poll(p, np, (int)to) < 0 && errno != EINTR) {
 			perror("mainframe: poll");
 			break;
@@ -975,6 +994,12 @@ int shell_main(int argc, char **argv)
 		if (now_ms() >= next_minute) {
 			bar_update();
 			next_minute = now_ms() + ms_to_next_minute();
+		}
+		if (p[3].revents & POLLIN) {	/* a card's link came or went: the Wi-Fi icon */
+			char nb[4096];
+			while (recv(netfd, nb, sizeof(nb), MSG_DONTWAIT) > 0)
+				;
+			bar_update();
 		}
 		if (p[1].revents & POLLIN) {
 			struct signalfd_siginfo si;
@@ -1025,9 +1050,11 @@ int shell_main(int argc, char **argv)
 			if (tn == sizeof(tb) - 1)
 				tn = 0;
 		}
-		for (int k = 3; k < np; k++)
-			if (p[k].revents && runs[map[k - 3]].sock == p[k].fd)
-				app_input(map[k - 3]);
+		for (int k = 4; k < np; k++)
+			if (p[k].revents && runs[map[k - 4]].sock == p[k].fd)
+				app_input(map[k - 4]);
+		if (p[0].revents || p[2].revents)
+			lv_refr_now(NULL);	/* keys: draw now, not at the next refresh tick */
 	}
 	quit(1);
 	return 1;

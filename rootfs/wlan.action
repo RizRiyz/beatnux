@@ -1,0 +1,18 @@
+#!/bin/sh
+# ifplugd runs this when wlan0's link comes ("wlan0 up") or goes ("wlan0 down"),
+# whoever joined (Settings, beat-wifi, boot, hart 0 finding the network again):
+# DHCP follows the link.  udhcpc stays in the background to renew the lease.
+pid=/tmp/udhcpc.pid
+# (udhcpc serves only wlan0: any other one is a leftover)
+case "$2" in
+up)
+	killall -q udhcpc
+	udhcpc -i "$1" -b -t 6 -T 2 -p $pid -s /usr/share/udhcpc/default.script </dev/null >/dev/null 2>&1
+	;;
+down)
+	killall -q udhcpc
+	rm -f $pid
+	ip -4 addr flush dev "$1" 2>/dev/null
+	;;
+esac
+exit 0
