@@ -34,7 +34,13 @@
 /* UART0: ESP-IDF set it up (115200 8N1) before starting this hart */
 #define UART0			0x2038A000u
 #define UART_FIFO		(UART0 + 0x00)
+#define UART_INT_RAW		(UART0 + 0x04)
+#define UART_INT_CLR		(UART0 + 0x10)
 #define UART_STATUS		(UART0 + 0x1c)	/* rx count [7:0], tx count [23:16] */
+#define UART_CONF0		(UART0 + 0x20)
+#define UART_REG_UPDATE		(UART0 + 0x98)
+#define UART_RXFIFO_OVF		(1u << 4)
+#define UART_RXFIFO_RST		(1u << 22)
 
 /* Systimer unit 0 (16 MHz); alarm 1 is ours (ESP-IDF runs single-core) */
 #define SYST			0x20399000u
@@ -85,8 +91,30 @@ static void beat_putc(char ch)
 	REG(UART_FIFO) = (u8)ch;
 }
 
+static void uart_update(void)
+{
+	while (REG(UART_REG_UPDATE) & 1)
+		;
+	REG(UART_REG_UPDATE) = 1;
+}
+
+/* Linux polls the console (every 10 ms to 2 s), so a paste can overflow the
+ * 128-byte RX FIFO; after that its count lags what it holds and each byte
+ * received lets out an older one.  Reset the FIFO then (what ESP-IDF does). */
+static void uart_rx_check(void)
+{
+	if (!(REG(UART_INT_RAW) & UART_RXFIFO_OVF))
+		return;
+	REG(UART_CONF0) |= UART_RXFIFO_RST;
+	uart_update();
+	REG(UART_CONF0) &= ~UART_RXFIFO_RST;
+	uart_update();
+	REG(UART_INT_CLR) = UART_RXFIFO_OVF;
+}
+
 static int beat_getc(void)
 {
+	uart_rx_check();
 	if (!(REG(UART_STATUS) & 0xff))
 		return -1;
 	return REG(UART_FIFO) & 0xff;
