@@ -53,6 +53,7 @@ void ui_load(void)
 /* the props our code sets, and the parts it sets them on */
 static const lv_style_prop_t props[] = {
 	LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR, LV_STYLE_OUTLINE_COLOR,
+	LV_STYLE_BG_IMAGE_RECOLOR,
 };
 static const lv_style_selector_t parts[] = {
 	LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_CURSOR, LV_PART_SCROLLBAR, LV_PART_KNOB,

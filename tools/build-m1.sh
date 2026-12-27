@@ -422,7 +422,7 @@ desk)
 	fi
 	${X}gcc $SM $SMLD -Wall -Wextra -Wno-unused-parameter -DLV_CONF_INCLUDE_SIMPLE -I$W/desk -I$LV -I$LU/src \
 		-o "$B/mainframe" $W/desk/main.c $W/desk/shell.c $W/desk/app.c $W/desk/term.c \
-		$W/desk/kit.c $W/desk/ui.c $W/desk/settings.c $W/desk/files.c $W/desk/lua.c $W/rootfs/wlan.c \
+		$W/desk/kit.c $W/desk/ui.c $W/desk/settings.c $W/desk/files.c $W/desk/lua.c $W/desk/wallpaper.c $W/desk/beats_sys.c $W/desk/beats_ui.c $W/desk/beats_logo.c $W/rootfs/wlan.c \
 		$LU/lua_main.o $LV/liblvgl.a $LU/liblua.a -lutil -lm
 	${X}strip "$B/mainframe"
 	ls -l "$B/mainframe"
@@ -495,7 +495,14 @@ rootfs)
 	# Mainframe and its apps (build step desk)
 	if [ -f "$B/mainframe" ]; then
 		install -m 755 "$B/mainframe" "$R/usr/bin/mainframe"
-		for p in beat-term beat-files beat-settings beat-lua lua; do ln -sf mainframe "$R/usr/bin/$p"; done
+		for p in beat-term beat-files beat-settings beat-lua beat-beats beats lua; do ln -sf mainframe "$R/usr/bin/$p"; done
+		# Beats, the AI agent: its Lua (beats/), the app guide it reads, and its
+		# user (uid 900: what its commands run as) with a home
+		mkdir -p "$R/usr/lib/beats"
+		install -m 644 $W/beats/*.lua $W/beats/system.md "$R/usr/lib/beats/"
+		install -m 644 $W/docs/lua-apps.md "$R/usr/lib/beats/lua-apps.md"
+		mkdir -p "$R/home/beats"
+		chmod 700 "$R/home/beats"	# (squashfs is all root: beats setup gives it to uid 900)
 		# the Lua apps that come with it (apps/; people's go in /data/apps)
 		mkdir -p "$R/usr/share/mainframe/apps"
 		cp -R $W/apps/. "$R/usr/share/mainframe/apps/"
@@ -515,9 +522,9 @@ rootfs)
 	for p in usr/sbin/dropbear usr/bin/dbclient usr/bin/ssh usr/bin/dropbearkey usr/bin/scp; do
 		ln -sf /usr/sbin/dropbearmulti "$R/$p"
 	done
-	printf 'root:x:0:0:root:/root:/bin/sh\n' > "$R/etc/passwd"
-	printf 'root:*:20000:0:99999:7:::\n' > "$R/etc/shadow"
-	printf 'root:x:0:\n' > "$R/etc/group"
+	printf 'root:x:0:0:root:/root:/bin/sh\nbeats:x:900:900:Beats (the AI agent):/home/beats:/bin/false\n' > "$R/etc/passwd"
+	printf 'root:*:20000:0:99999:7:::\nbeats:!:20000:0:99999:7:::\n' > "$R/etc/shadow"
+	printf 'root:x:0:\nbeats:x:900:\n' > "$R/etc/group"
 	chmod 600 "$R/etc/shadow"
 	grep -v '^/bin/busybox$' "$B/busybox.links" | while read -r p; do
 		ln -sf /bin/busybox "$R$p"

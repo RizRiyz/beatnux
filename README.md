@@ -28,13 +28,14 @@ virtio devices, so Linux uses its own mainline drivers for them.
 | Boot | Power-on to Mainframe in about 2.7 s, logged in as root, with a Linux-style boot log on the screen (the kernel's last lines, then `[  OK  ]` for each service); the serial console's shell is ready in about 2 s (`reboot`: about 1.6 s) |
 | Memory | 11.3 MB of the 16 MB PSRAM for Linux, about 6.7 MB free after boot |
 | Screen and keys | 320x240 console on the board's LCD (only changed rows are sent), the 39-key keyboard handled in the kernel |
-| Desktop | Mainframe (`mainframe`): our own small desktop drawn with LVGL, with a launcher, an app switcher and a status bar; apps are their own processes: Terminal, Files, and Settings (Wi-Fi and hotspot, Bluetooth, display, dark/light theme, keyboard, date and time, storage, power), plus apps and games written in Lua (Worm, Notes; yours in `/data/apps`, see [docs/lua-apps.md](docs/lua-apps.md)). The loop key goes home, Ctrl+Alt+Backspace leaves it for a shell on the screen (`exit` comes back) |
+| Desktop | Mainframe (`mainframe`): our own small desktop drawn with LVGL, with a launcher, an app switcher and a status bar over a wallpaper (four built-in ones drawn in the theme's colours, or your own JPEG or PNG pictures in `/data/wallpapers`, picked in Settings → Theme); apps are their own processes: Terminal, Files, and Settings (Wi-Fi and hotspot, Bluetooth, display, dark/light theme, keyboard, date and time, storage, power), plus apps and games written in Lua (Calculator, Monitor, Notes, Worm; yours in `/data/apps`, see [docs/lua-apps.md](docs/lua-apps.md)). The loop key goes home, Ctrl+Alt+Backspace leaves it for a shell on the screen (`exit` comes back) |
+| AI agent | Beats, a general-purpose agent with the model you choose (Anthropic Messages or OpenAI Chat Completions: TokenHub, Layerbeat AI, or a server on your own network): an app in Mainframe and `beats` in a shell. It runs commands, edits files, fetches pages and writes Lua apps; its commands run as an unprivileged user kept off the local network, and anything that changes the system waits for a real key press. See [docs/beats.md](docs/beats.md) |
 | Storage | Read-only squashfs root in flash with a writable UBIFS overlay; the SD card as a data disk (`/data`), or the whole root on the card (`beat-install sd`) |
 | Wi-Fi | a standard card, `wlan0` (cfg80211, our `beat-wlan` driver: hart 0 runs the radio and the WPA2/WPA3 handshake), so scans and joins go through the kernel's nl80211 interface (`beat-wlan`, Settings); DHCP follows the link. `beat-wifi`: saved networks, enterprise ones (PEAP/TTLS, e.g. eduroam), and an access point, `ap0` (WPA2/WPA3 or open), other devices can join |
 | Clock | Set from kernel.org when Wi-Fi joins; hart 0 keeps it over a reboot (`rtc0`), so it is right before the network is. A power cut or the reset button clears it |
 | Bluetooth | Classic and LE through BlueZ's small tools (`beat-bt`) |
 | Network | SSH and SFTP (dropbear), mDNS (`beatnux.local`), nftables firewall/NAT, WireGuard, IPv6 |
-| Programs | BusyBox, curl (HTTPS), Lua 5.5 (in `mainframe`), iperf3, fastfetch, the GPIO tools; OpenSSL from the SD card (`/data/bin`) |
+| Programs | BusyBox, curl (HTTPS), Lua 5.5 (in `mainframe`), `beats`, iperf3, fastfetch, the GPIO tools; OpenSSL from the SD card (`/data/bin`) |
 | Reliability | Watchdog (`/dev/watchdog`), crash logs kept across a reset (`/var/crash`), why the last boot ended (`last_reset`) |
 | USB | The USB-C port as a keyboard for a computer (`beat-hid`). USB host (`beat-usb`) is built, but devices are not detected yet: the board's port doesn't supply proper 5 V. |
 
@@ -50,7 +51,8 @@ virtio devices, so Linux uses its own mainline drivers for them.
 | `dts/` | The device tree |
 | `include/beat_link.h` | The shared layout between hart 0 and Linux |
 | `rootfs/` | `init` and the `beat-*` tools |
-| `desk/` | Mainframe, the desktop: the shell, the app library and protocol (`app.c`, `proto.h`), the theme (`ui.c`), the building blocks of the built-in apps (`kit.c`), Terminal, Files, Settings, LVGL's settings (`lv_conf.h`) |
+| `desk/` | Mainframe, the desktop: the shell, the app library and protocol (`app.c`, `proto.h`), the theme (`ui.c`), the wallpaper (`wallpaper.c`), Beats' app and C helpers (`beats_ui.c`, `beats_sys.c`), the building blocks of the built-in apps (`kit.c`), Terminal, Files, Settings, LVGL's settings (`lv_conf.h`) |
+| `beats/` | Beats, the AI agent (Lua): the loop, the model formats, the tools, the front ends, its instructions |
 | `tools/` | Build, flash and serial-console scripts |
 | `probe/` | Small bare-metal and Linux tests of the chip |
 

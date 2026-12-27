@@ -1680,6 +1680,13 @@ static int a_ms(lua_State *l)
 	return 1;
 }
 
+/* app.shown(): whether the app is on the screen (timers still run while it is not) */
+static int a_shown(lua_State *l)
+{
+	lua_pushboolean(l, app.focused);
+	return 1;
+}
+
 /* load() for sandboxed apps: text only (compiled chunks can break out) */
 static int l_load_text(lua_State *l)
 {
@@ -1763,7 +1770,8 @@ static void setup(const char *dir, int sandboxed)
 		{ "read", f_read }, { "write", f_write }, { "remove", f_remove },
 		{ "list", f_list }, { "mkdir", f_mkdir }, { NULL, NULL } };
 	static const luaL_Reg app_fns[] = {
-		{ "quit", a_quit }, { "title", a_title }, { "ms", a_ms }, { NULL, NULL } };
+		{ "quit", a_quit }, { "title", a_title }, { "ms", a_ms }, { "shown", a_shown },
+		{ NULL, NULL } };
 	static const luaL_Reg gfx_fns[] = {
 		{ "clear", g_clear }, { "pixel", g_pixel }, { "line", g_line }, { "rect", g_rect },
 		{ "fill", g_fill }, { "circle", g_circle }, { "text", g_text }, { "camera", g_camera },

@@ -30,6 +30,9 @@ enum beat_msg_type {
 enum { PREF_THEME = 1, PREF_SHELL = 2 };	/* BM_PREFS: what changed */
 
 enum { BMOD_SHIFT = 1, BMOD_CTRL = 2, BMOD_ALT = 4 };
+/* BM_KEY's c also: the key came from the tests' FIFO, not the keyboard (apps
+ * that ask for approval ignore those; libbeatapp strips it: beat_app.synth) */
+#define BMOD_SYNTH	0x100
 
 struct beat_msg {
 	uint16_t type, a;

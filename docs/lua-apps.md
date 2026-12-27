@@ -12,7 +12,7 @@ it shows up in Mainframe's launcher. Nothing to build or flash.
 ```
 
 Apps in `/data/apps` (the SD card) are yours. The ones that come with Beatnux
-live in `/usr/share/mainframe/apps` (Worm and Notes: read them, they are short).
+live in `/usr/share/mainframe/apps` (Calculator, Monitor, Notes and Worm: read them, they are short).
 The launcher picks up a new folder when you go back to it.
 
 Lua is 5.5 (`lua` on the command line is the same interpreter).
@@ -183,6 +183,7 @@ X, X), with `page:news` saying what the second press will do.
 | `app.quit()` | close |
 | `app.title(text)` | the status bar's title |
 | `app.ms()` | a clock in milliseconds |
+| `app.shown()` | true while the app is on the screen (its `ui.every` timers keep running when it is not: skip work then) |
 | `app.name` | the name from app.lua |
 | `print(...)` | to Mainframe's log (stderr), for finding bugs |
 

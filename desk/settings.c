@@ -27,6 +27,7 @@
 #include <linux/input-event-codes.h>
 #include "kit.h"
 #include "ui.h"
+#include "wallpaper.h"
 #include "../rootfs/wlan.h"
 
 #define LINK "/sys/bus/platform/devices/50e00000.beat-link/"
@@ -1306,10 +1307,46 @@ static void theme_row(void *ud, int i, const char **icon, char *t, size_t tn, ch
 	if (i == 0) {
 		snprintf(t, tn, "Look");
 		choice(d, dn, is_light() ? "Light" : "Dark");
-	} else {
+	} else if (i == 1) {
 		snprintf(t, tn, "Accent colour");
 		choice(d, dn, ui_accents[accent_index()].name);
+	} else {
+		char w[WALL_NAME];
+		*icon = LV_SYMBOL_IMAGE;
+		snprintf(t, tn, "Wallpaper");
+		choice(d, dn, wall_label(wall_get(w, sizeof(w))));
 	}
+}
+
+/* the next wallpaper: pictures are scaled once, here (a big photo takes a moment) */
+static void wall_step(int dir)
+{
+	static char list[WALL_MAX][WALL_NAME];
+	char now[WALL_NAME], why[64];
+	int n = wall_choices(list, WALL_MAX), at = 0, to;
+
+	wall_get(now, sizeof(now));
+	for (int i = 0; i < n; i++)
+		if (!strcmp(list[i], now))
+			at = i;
+	to = step(at, n, dir);
+	if (to == at) {
+		if (n == 1 + 4)
+			say("Your own: JPEG or PNG pictures in " WALL_DIR, 4);
+		return;
+	}
+	if (!strncmp(list[to], "pic:", 4)) {
+		say("Fitting the picture to the screen...", 0);
+		lv_refr_now(NULL);
+		if (wall_prepare(list[to], why, sizeof(why))) {
+			char msg[160];
+			snprintf(msg, sizeof(msg), "%s: %s", wall_label(list[to]), why);
+			say(msg, 5);
+			return;
+		}
+		foot_hint();
+	}
+	pref_set("wallpaper", list[to]);
 }
 
 static int theme_adjust(int i, int dir)
@@ -1319,6 +1356,12 @@ static int theme_adjust(int i, int dir)
 		if (light == is_light())
 			return 1;
 		pref_set("theme", light ? "light" : "dark");
+	} else if (i == 2) {
+		char before[WALL_NAME], after[WALL_NAME];
+		wall_get(before, sizeof(before));
+		wall_step(dir);
+		if (!strcmp(before, wall_get(after, sizeof(after))))
+			return 1;
 	} else {
 		int a = step(accent_index(), ui_naccents, dir);
 		if (a == accent_index())
@@ -1717,15 +1760,57 @@ static void about_enter(int i)
 
 /* ---- Power ---- */
 
-static const char *const power_items[] = { "Restart", "Power off" };
+/* the battery (/sys/class/power_supply: hart 0 measures VSYS; no charger status) */
+#define PSY "/sys/class/power_supply/"
+enum { PW_BATTERY, PW_VOLTS, PW_LEFT, PW_RESTART, PW_OFF, PW_N };
+
+static int psy_int(const char *file, int def)
+{
+	char b[32] = "";
+
+	read_line(file, b, sizeof(b));
+	return b[0] >= '0' && b[0] <= '9' ? atoi(b) : def;
+}
 
 static void power_row(void *ud, int i, const char **icon, char *t, size_t tn, char *d, size_t dn)
 {
+	int usb = psy_int(PSY "usb/online", 0) == 1, pct = psy_int(PSY "battery/capacity", -1);
+	int uv = psy_int(PSY "battery/voltage_now", -1), left = psy_int(PSY "battery/time_to_empty_avg", -1);
+
 	(void)ud;
-	(void)d;
-	(void)dn;
-	*icon = i ? LV_SYMBOL_POWER : LV_SYMBOL_REFRESH;
-	snprintf(t, tn, "%s", power_items[i]);
+	switch (i) {
+	case PW_BATTERY:
+		*icon = usb ? LV_SYMBOL_CHARGE : LV_SYMBOL_BATTERY_2;
+		snprintf(t, tn, "Battery");
+		if (usb)
+			snprintf(d, dn, "on USB (level when unplugged)");
+		else if (pct >= 0)
+			snprintf(d, dn, "%d %%", pct);
+		else
+			snprintf(d, dn, "measuring...");
+		break;
+	case PW_VOLTS:
+		*icon = LV_SYMBOL_CHARGE;
+		snprintf(t, tn, usb ? "USB supply" : "Voltage");
+		if (uv > 0)
+			snprintf(d, dn, "%d.%02d V", uv / 1000000, uv / 10000 % 100);
+		break;
+	case PW_LEFT:
+		*icon = LV_SYMBOL_BELL;
+		snprintf(t, tn, "Time left");
+		if (usb)
+			snprintf(d, dn, "-");
+		else if (left >= 0)
+			snprintf(d, dn, "about %d h %02d min", left / 3600, left / 60 % 60);
+		else
+			snprintf(d, dn, "after 10 min on battery");
+		break;
+	default:
+		*icon = i == PW_OFF ? LV_SYMBOL_POWER : LV_SYMBOL_REFRESH;
+		snprintf(t, tn, "%s", i == PW_OFF ? "Power off" : "Restart");
+		if (i == PW_OFF)
+			snprintf(d, dn, "any key starts it");
+	}
 }
 
 static void power_enter(int i)
@@ -1733,7 +1818,10 @@ static void power_enter(int i)
 	static const char *const reboot[] = { "reboot", NULL };
 	static const char *const off[] = { "poweroff", NULL };
 
-	if (!armed(i, i ? "power off" : "restart"))
+	if (i < PW_RESTART)
+		return;
+	i = i == PW_OFF;
+	if (!armed(i + PW_RESTART, i ? "power off" : "restart"))
 		return;
 	sync();
 	run(i ? off : reboot, NULL, cmd_done, NULL, i ? "Powering off..." : "Restarting...");
@@ -1955,14 +2043,14 @@ int settings_main(int argc, char **argv)
 	lv_obj_set_style_bg_color(bl_bar, UI_ACCENT, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_opa(bl_bar, LV_OPA_COVER, LV_PART_INDICATOR);
 	lv_obj_set_style_radius(bl_bar, 5, LV_PART_INDICATOR);
-	make_page(P_THEME, "Theme", 2, theme_row, "WS  move     AD  change     Esc  back", P_MAIN, 0,
+	make_page(P_THEME, "Theme", 3, theme_row, "WS  move     AD  change     Esc  back", P_MAIN, 0,
 		  theme_adjust);
 	make_page(P_KEYS, "Keyboard", 3, keys_row, pick, P_MAIN, 0, keys_adjust);
 	make_page(P_TIME, "Date & time", T_N, time_row, pick, P_MAIN, 1, time_adjust);
 	make_page(P_STORAGE, "Storage", 5, storage_row, view, P_MAIN, 1, NULL);
 	make_page(P_ABOUT, "About", 7, about_row, "WS  move     Enter on Name  rename     Esc  back",
 		  P_MAIN, 1, NULL);
-	make_page(P_POWER, "Power", 2, power_row, "WS  move     Enter  choose     Esc  back", P_MAIN, 0, NULL);
+	make_page(P_POWER, "Power", PW_N, power_row, "WS  move     Enter  choose     Esc  back", P_MAIN, 1, NULL);
 
 	/* the bottom line, over every page */
 	foot = lv_label_create(lv_screen_active());

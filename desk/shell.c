@@ -41,27 +41,32 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include "lvgl.h"
+#include "beats_logo.h"
 #include "luakit.h"
 #include "proto.h"
 #include "ui.h"
+#include "wallpaper.h"
 
 #define LINK		"/sys/bus/platform/devices/50e00000.beat-link/"
 #define MAX_RUN		5	/* apps kept running; the one used longest ago closes for a new one */
 #define SLOTS		(MAX_RUN + 2)
 #define CLOSE_GRACE_MS	2000
+#define FIXED		5	/* poll slots before the apps' */
 
 #define MAX_DEFS	32
 
 struct app_def {
 	char name[24], icon[8];
+	const lv_image_dsc_t *logo;	/* instead of the icon */
 	char cmd[16];		/* a built-in app */
 	char dir[100];		/* a Lua app's folder (beat-lua runs it) */
 };				/* neither: Console, leave the shell */
 
 static const struct app_def builtins[] = {
-	{ "Terminal", LV_SYMBOL_KEYBOARD, "beat-term", "" },
-	{ "Files", LV_SYMBOL_DIRECTORY, "beat-files", "" },
-	{ "Settings", LV_SYMBOL_SETTINGS, "beat-settings", "" },
+	{ "Terminal", LV_SYMBOL_KEYBOARD, NULL, "beat-term", "" },
+	{ "Beats", "", &beats_logo_22, "beat-beats", "" },
+	{ "Files", LV_SYMBOL_DIRECTORY, NULL, "beat-files", "" },
+	{ "Settings", LV_SYMBOL_SETTINGS, NULL, "beat-settings", "" },
 };
 static struct app_def defs[MAX_DEFS];	/* the built-ins, the Lua apps (by name), Console */
 static int ndefs;
@@ -73,6 +78,7 @@ struct run {
 	uint16_t *px;
 	char key[100];		/* which app: its command or folder */
 	char icon[8];
+	const lv_image_dsc_t *logo;
 	char title[32];
 	unsigned long used;
 	long long kill_at;	/* ms: SIGTERM then, if it is still here */
@@ -100,6 +106,12 @@ static lv_display_t *dbar, *dmain;
 static lv_obj_t *bar_title, *bar_status;
 static lv_obj_t *home_scr, *sw_scr, *tiles[MAX_DEFS], *tile_dot[MAX_DEFS];
 static int home_top;		/* the first row of tiles on screen */
+static lv_obj_t *home_hint, *sw_hint;
+/* the wallpaper behind home and the switcher (wallpaper.h); tiles let a little through */
+static uint16_t wall_px[WALL_W * WALL_H];
+static lv_image_dsc_t wall_dsc;
+static int wall_on;
+#define TILE_OPA	(wall_on ? 215 : LV_OPA_COVER)
 static lv_obj_t *sw_list, *sw_empty;
 
 static long long now_ms(void)
@@ -211,6 +223,35 @@ static int net_watch(void)
 	return fd;
 }
 
+/* the kernel's device events, for the battery's (power_supply) changes */
+static int power_watch(void)
+{
+	struct sockaddr_nl sa = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+
+	if (fd >= 0 && bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
+static int read_int(const char *path, int def);
+
+/* the battery for the bar: its symbol and level ("" when there is no reading) */
+static void battery_text(char *s, size_t n)
+{
+	static const char *const sym[] = { LV_SYMBOL_BATTERY_EMPTY, LV_SYMBOL_BATTERY_1, LV_SYMBOL_BATTERY_2,
+					   LV_SYMBOL_BATTERY_3, LV_SYMBOL_BATTERY_FULL };
+	int pct = read_int("/sys/class/power_supply/battery/capacity", -1);
+
+	s[0] = 0;
+	if (read_int("/sys/class/power_supply/usb/online", 0) == 1)
+		snprintf(s, n, LV_SYMBOL_CHARGE "  ");	/* on USB: the level is not known */
+	else if (pct >= 0)
+		snprintf(s, n, "%s %d%%  ", sym[pct >= 88 ? 4 : pct >= 63 ? 3 : pct >= 38 ? 2 : pct >= 13 ? 1 : 0], pct);
+}
+
 /* Wi-Fi in use: wlan0 has a link (joined, frames flowing), or the hotspot is on */
 static int wifi_up(void)
 {
@@ -269,7 +310,7 @@ static void tz_update(void)
 
 static void bar_update(void)
 {
-	char s[64] = "";
+	char s[96] = "";
 	time_t t = time(NULL);
 	struct tm tm;
 	struct stat st;
@@ -280,6 +321,9 @@ static void bar_update(void)
 		strcat(s, LV_SYMBOL_BLUETOOTH "  ");
 	if (data_mounted())
 		strcat(s, LV_SYMBOL_SD_CARD "  ");
+	char bat[24];
+	battery_text(bat, sizeof(bat));
+	strcat(s, bat);
 	tz_update();
 	localtime_r(&t, &tm);
 	if (tm.tm_year + 1900 >= 2026) {	/* the clock is set (beat-clock) */
@@ -342,6 +386,7 @@ static void scan_dir(const char *base)
 			continue;
 		memcpy(a->name, m.name, sizeof(a->name));
 		memcpy(a->icon, m.icon, sizeof(a->icon));
+		a->logo = NULL;
 		a->cmd[0] = 0;
 		ndefs++;
 	}
@@ -411,15 +456,19 @@ static void tiles_build(void)
 		lv_obj_t *t = lv_obj_create(home_scr);
 		lv_obj_remove_style_all(t);
 		lv_obj_set_size(t, TILE_W, TILE_H);
-		lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+		lv_obj_set_style_bg_opa(t, TILE_OPA, 0);
 		lv_obj_set_style_radius(t, 10, 0);
 		lv_obj_set_style_outline_color(t, UI_ACCENT, 0);
 		lv_obj_set_scrollable(t, false);
-		lv_obj_t *ic = lv_label_create(t);
-		lv_label_set_text(ic, defs[i].icon);
-		lv_obj_set_style_text_font(ic, &lv_font_montserrat_20, 0);
-		lv_obj_set_style_text_color(ic, UI_TEXT, 0);
-		lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 9);
+		if (defs[i].logo) {
+			lv_obj_align(ui_mask(t, defs[i].logo), LV_ALIGN_TOP_MID, 0, 8);
+		} else {
+			lv_obj_t *ic = lv_label_create(t);
+			lv_label_set_text(ic, defs[i].icon);
+			lv_obj_set_style_text_font(ic, &lv_font_montserrat_20, 0);
+			lv_obj_set_style_text_color(ic, UI_TEXT, 0);
+			lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 9);
+		}
 		lv_obj_t *nm = lv_label_create(t);
 		lv_label_set_text(nm, defs[i].name);
 		lv_obj_set_width(nm, TILE_W - 6);	/* long names end in dots, one line */
@@ -446,11 +495,11 @@ static void home_build(void)
 	ui_screen(home_scr);
 	scan_apps();
 	tiles_build();
-	lv_obj_t *h = lv_label_create(home_scr);
+	lv_obj_t *h = home_hint = lv_label_create(home_scr);
 	lv_label_set_text(h, "WASD  move     Enter  open     " LV_SYMBOL_REFRESH "  apps");
 	lv_obj_set_style_text_font(h, &lv_font_montserrat_12, 0);
 	lv_obj_set_style_text_color(h, UI_DIM, 0);
-	lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -6);
+	lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -4);
 	home_paint();
 }
 
@@ -482,14 +531,18 @@ static void sw_paint(void)
 		lv_obj_set_size(row, BEAT_W - 16, 30);
 		lv_obj_set_pos(row, 2, 2 + i * 34);
 		lv_obj_set_style_radius(row, 8, 0);
-		lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+		lv_obj_set_style_bg_opa(row, TILE_OPA, 0);
 		lv_obj_set_style_bg_color(row, i == sw_sel ? UI_SEL : UI_TILE, 0);
 		lv_obj_set_style_outline_color(row, UI_ACCENT, 0);
 		lv_obj_set_style_outline_width(row, i == sw_sel ? 2 : 0, 0);
-		lv_obj_t *ic = lv_label_create(row);
-		lv_label_set_text(ic, r->icon);
-		lv_obj_set_style_text_color(ic, UI_TEXT, 0);
-		lv_obj_align(ic, LV_ALIGN_LEFT_MID, 10, 0);
+		if (r->logo) {
+			lv_obj_align(ui_mask(row, r->logo), LV_ALIGN_LEFT_MID, 8, 0);
+		} else {
+			lv_obj_t *ic = lv_label_create(row);
+			lv_label_set_text(ic, r->icon);
+			lv_obj_set_style_text_color(ic, UI_TEXT, 0);
+			lv_obj_align(ic, LV_ALIGN_LEFT_MID, 10, 0);
+		}
 		lv_obj_t *t = lv_label_create(row);
 		lv_label_set_text(t, r->title);
 		lv_obj_set_style_text_color(t, UI_TEXT, 0);
@@ -510,11 +563,49 @@ static void sw_build(void)
 	lv_label_set_text(sw_empty, "No apps running");
 	lv_obj_set_style_text_color(sw_empty, UI_DIM, 0);
 	lv_obj_align(sw_empty, LV_ALIGN_CENTER, 0, -10);
-	lv_obj_t *h = lv_label_create(sw_scr);
+	lv_obj_t *h = sw_hint = lv_label_create(sw_scr);
 	lv_label_set_text(h, "Enter  open     X  close     " LV_SYMBOL_REFRESH "  home");
 	lv_obj_set_style_text_font(h, &lv_font_montserrat_12, 0);
 	lv_obj_set_style_text_color(h, UI_DIM, 0);
-	lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -6);
+	lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -4);
+}
+
+/* words straight on the wallpaper get a dim pill behind them */
+static void pill(lv_obj_t *l)
+{
+	lv_obj_set_style_bg_color(l, UI_BG, 0);
+	lv_obj_set_style_bg_opa(l, wall_on ? 170 : LV_OPA_TRANSP, 0);
+	lv_obj_set_style_radius(l, 9, 0);
+	lv_obj_set_style_pad_hor(l, 8, 0);
+	lv_obj_set_style_pad_ver(l, 2, 0);
+}
+
+/* the wallpaper for the setting and the theme now (at start, and when either changes) */
+static void wall_apply(void)
+{
+	char w[WALL_NAME];
+	long long t0 = now_ms();
+
+	wall_on = !wall_render(wall_get(w, sizeof(w)), wall_px);
+	fprintf(stderr, "mainframe: wallpaper %s%s in %lld ms\n", w, wall_on ? "" : " (none)", now_ms() - t0);
+	wall_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+	wall_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+	wall_dsc.header.w = WALL_W;
+	wall_dsc.header.h = WALL_H;
+	wall_dsc.header.stride = WALL_W * 2;
+	wall_dsc.data = (const uint8_t *)wall_px;
+	wall_dsc.data_size = sizeof(wall_px);
+	lv_obj_t *scrs[2] = { home_scr, sw_scr };
+	for (int i = 0; i < 2; i++) {
+		lv_obj_set_style_bg_image_src(scrs[i], wall_on ? &wall_dsc : NULL, 0);
+		lv_obj_invalidate(scrs[i]);
+	}
+	for (int i = 0; i < ndefs; i++)
+		if (tiles[i])
+			lv_obj_set_style_bg_opa(tiles[i], TILE_OPA, 0);
+	pill(home_hint);
+	pill(sw_hint);
+	pill(sw_empty);
 }
 
 /* show the shell's own screen (home or switcher) right away */
@@ -677,6 +768,7 @@ static void launch(int def)
 	r->pid = pid;
 	snprintf(r->key, sizeof(r->key), "%s", def_key(def));
 	memcpy(r->icon, defs[def].icon, sizeof(r->icon));
+	r->logo = defs[def].logo;
 	snprintf(r->title, sizeof(r->title), "%s", defs[def].name);
 	switch_to(slot);
 	return;
@@ -835,6 +927,7 @@ static void prefs_changed(unsigned what)
 		ui_retheme(lv_display_get_screen_active(dbar));
 		ui_retheme(home_scr);
 		ui_retheme(sw_scr);
+		wall_apply();
 		for (int i = 0; i < SLOTS; i++)
 			if (runs[i].pid && runs[i].sock >= 0)
 				send_to(&runs[i], BM_PREFS, PREF_THEME, 0, 0);
@@ -891,6 +984,7 @@ static void nav_key(unsigned code)
 	}
 }
 
+static int key_synth;	/* the key being handled came from the tests' FIFO */
 static void key_event(const struct input_event *ev)
 {
 	int bit = 0;
@@ -932,7 +1026,7 @@ static void key_event(const struct input_event *ev)
 		quit_why(0, "Ctrl+Alt+Backspace");
 	if (view == V_APP && fg >= 0) {
 		if (runs[fg].sock >= 0)
-			send_to(&runs[fg], BM_KEY, ev->code, ev->value, mods);
+			send_to(&runs[fg], BM_KEY, ev->code, ev->value, mods | (key_synth ? BMOD_SYNTH : 0));
 		return;
 	}
 	if (ev->value)
@@ -1034,6 +1128,7 @@ int shell_main(int argc, char **argv)
 	lv_display_set_default(dmain);
 	home_build();
 	sw_build();
+	wall_apply();
 	show_ui();
 	fprintf(stderr, "mainframe: launcher on screen in %lld ms\n", now_ms() - t0);
 
@@ -1045,13 +1140,13 @@ int shell_main(int argc, char **argv)
 		unsetenv("MAINFRAME_KEYFIFO");
 	}
 
-	struct pollfd p[4 + SLOTS];
-	int netfd = net_watch();
+	struct pollfd p[FIXED + SLOTS];
+	int netfd = net_watch(), powerfd = power_watch();
 	long long next_minute = now_ms() + ms_to_next_minute();
 	for (;;) {
 		uint32_t lv = lv_timer_handler();
 		long long now = now_ms(), deadline = next_minute;
-		int np = 4, map[SLOTS];
+		int np = FIXED, map[SLOTS];
 
 		for (int i = 0; i < SLOTS; i++) {
 			if (!runs[i].pid)
@@ -1065,7 +1160,7 @@ int shell_main(int argc, char **argv)
 			if (runs[i].sock >= 0) {
 				p[np].fd = runs[i].sock;
 				p[np].events = POLLIN;
-				map[np - 4] = i;
+				map[np - FIXED] = i;
 				np++;
 			}
 		}
@@ -1084,6 +1179,8 @@ int shell_main(int argc, char **argv)
 		p[2].events = POLLIN;
 		p[3].fd = netfd;	/* (-1: ignored) */
 		p[3].events = POLLIN;
+		p[4].fd = powerfd;	/* (-1: ignored) */
+		p[4].events = POLLIN;
 		if (poll(p, np, (int)to) < 0 && errno != EINTR) {
 			perror("mainframe: poll");
 			break;
@@ -1099,6 +1196,17 @@ int shell_main(int argc, char **argv)
 			while (recv(netfd, nb, sizeof(nb), MSG_DONTWAIT) > 0)
 				;
 			bar_update();
+		}
+		if (p[4].revents & POLLIN) {	/* the battery or USB power changed */
+			char ub[2048];
+			int changed = 0;
+			ssize_t n;
+			while ((n = recv(powerfd, ub, sizeof(ub) - 1, MSG_DONTWAIT)) > 0) {
+				ub[n] = 0;
+				changed |= !!memmem(ub, n, "SUBSYSTEM=power_supply", 22);
+			}
+			if (changed)
+				bar_update();
 		}
 		if (p[1].revents & POLLIN) {
 			struct signalfd_siginfo si;
@@ -1141,7 +1249,9 @@ int shell_main(int argc, char **argv)
 					ev.value = strtoul(e + 1, NULL, 10);
 					if (ev.value)
 						test_key_ms = now_ms();
+					key_synth = 1;
 					key_event(&ev);
+					key_synth = 0;
 				}
 			}
 			tn -= line - tb;
@@ -1149,9 +1259,9 @@ int shell_main(int argc, char **argv)
 			if (tn == sizeof(tb) - 1)
 				tn = 0;
 		}
-		for (int k = 4; k < np; k++)
-			if (p[k].revents && runs[map[k - 4]].sock == p[k].fd)
-				app_input(map[k - 4]);
+		for (int k = FIXED; k < np; k++)
+			if (p[k].revents && runs[map[k - FIXED]].sock == p[k].fd)
+				app_input(map[k - FIXED]);
 		if (p[0].revents || p[2].revents)
 			lv_refr_now(NULL);	/* keys: draw now, not at the next refresh tick */
 	}

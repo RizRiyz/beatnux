@@ -24,6 +24,10 @@
 #define LV_DRAW_SW_SUPPORT_I1			0
 #define LV_DRAW_LAYER_SIMPLE_BUF_SIZE		(8 * 1024)
 
+/* picture decoders, for wallpapers (desk/wallpaper.c calls them directly) */
+#define LV_USE_TJPGD		1
+#define LV_USE_LODEPNG		1
+
 /* fonts: Montserrat (LVGL's own, with its symbols) */
 #define LV_FONT_MONTSERRAT_12	1
 #define LV_FONT_MONTSERRAT_14	1

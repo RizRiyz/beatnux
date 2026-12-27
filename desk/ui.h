@@ -52,6 +52,18 @@ static inline void ui_screen(lv_obj_t *scr)
 	lv_obj_set_scrollable(scr, false);
 }
 
+/* an A8 picture (a logo) in the theme's text colour, its own size */
+static inline lv_obj_t *ui_mask(lv_obj_t *parent, const lv_image_dsc_t *img)
+{
+	lv_obj_t *o = lv_obj_create(parent);
+	lv_obj_remove_style_all(o);
+	lv_obj_set_size(o, img->header.w, img->header.h);
+	lv_obj_set_style_bg_image_src(o, img, 0);
+	lv_obj_set_style_bg_image_recolor(o, UI_TEXT, 0);
+	lv_obj_set_scrollable(o, false);
+	return o;
+}
+
 /* the time as the user likes it: "14:05" or "2:05 PM" */
 struct tm;
 void ui_clock(char *buf, size_t n, const struct tm *tm, int h24);

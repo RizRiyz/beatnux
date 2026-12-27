@@ -129,8 +129,9 @@ int beat_app_dispatch(struct beat_app *a)
 		case BM_KEY:
 			if (m.b)
 				key_seen = 1;
+			a->synth = (m.c & BMOD_SYNTH) != 0;
 			if (a->on_key)
-				a->on_key(a, m.a, m.b, m.c);
+				a->on_key(a, m.a, m.b, m.c & ~BMOD_SYNTH);
 			break;
 		case BM_FOCUS:
 			a->focused = m.a;

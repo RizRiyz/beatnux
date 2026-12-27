@@ -8,6 +8,7 @@ struct beat_app {
 	int fd;				/* the socket to the shell */
 	uint16_t *px;			/* the surface: BEAT_W x BEAT_H RGB565 */
 	int focused;
+	int synth;			/* the key in on_key came from the tests, not the keyboard */
 	void (*on_key)(struct beat_app *a, unsigned code, unsigned value, unsigned mods);
 	void (*on_focus)(struct beat_app *a, int on);
 	void (*on_close)(struct beat_app *a);	/* default: exit(0) */
