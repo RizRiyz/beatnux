@@ -18,3 +18,5 @@ bool net_serve(struct beat_vdev *v, uint32_t notify);
 /* Linux rang BEAT_EV_WIFI (ISR) */
 void net_wifi_kick_from_isr(BaseType_t *woken);
 void net_wifi_kick(void);
+/* the screen went dark / lit: Wi-Fi modem sleep while dark */
+void net_screen_dark(bool dark);

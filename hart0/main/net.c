@@ -18,7 +18,8 @@
  *
  * Contexts: the wifi task owns the radio (commands, events); the virtio task
  * serves the queues; the driver's task calls rx_cb / rx_cb_ap.  They share
- * only each card's rxq and link flag, and the counters. */
+ * only each card's rxq and link flag, the counters, and what the virtio task
+ * learns for the announcements (under s_ann_mux). */
 #include <stdlib.h>
 #include <string.h>
 #include "esp_attr.h"
@@ -50,9 +51,10 @@ static struct beat_link *const L = (struct beat_link *)BEAT_SHARED_ADDR;
 #define STATUS_DRIVER_OK 4
 #define TRIES		3		/* a new connection: attempts before "failed" */
 #define BACKOFF_MAX_S	30		/* a lost one: retried after 1, 2, 4 .. 30 s */
+#define JOIN_SILENT_S	20		/* a join with no answer this long is started again */
 
 enum { N_CMD = 1, N_UP = 2, N_DOWN = 4, N_SCANNED = 8, N_RETRY = 16, N_AP = 32, N_AP_CLIENTS = 64,
-       N_STA_START = 128 };
+       N_STA_START = 128, N_DARK = 256, N_ANNOUNCE = 512, N_JOIN_SILENT = 1024 };
 
 struct frame {
 	void *buf;
@@ -74,7 +76,10 @@ struct nif {
 
 static struct nif s_sta, s_ap;
 static TaskHandle_t s_wtask;
-static esp_timer_handle_t s_retry;
+static esp_timer_handle_t s_retry, s_join;
+static bool s_join_at_start;		/* wifi task: a join waits for STA_START */
+static bool s_leaving;			/* wifi task: our own disconnect's event is still to come */
+static bool s_hnp_tried, s_eap;		/* wifi task: this join's WPA3 fallback (on_down) */
 static bool s_ap_want;			/* wifi task: the access point is asked for */
 /* the AP runs (event task, in event order: a new config restarts it, and the
  * notification bits would lose the order of start, stop, start) */
@@ -84,7 +89,24 @@ static volatile bool s_ap_running;
 static volatile bool s_sta_running;
 static volatile uint32_t s_reason;
 static bool s_started, s_want;		/* wifi task */
+static volatile bool s_dark;		/* the screen is dark (link task) */
+static void apply_ps(void);
+static void snoop(const uint8_t *f, uint32_t len);
 static unsigned s_tries, s_backoff;
+/* the announcements while the radio sleeps (announce()) */
+#define ANN_S		15		/* a gratuitous ARP this often */
+#define MDNS_EVERY	4		/* and the mDNS announcement every 4th time (60 s) */
+#define MDNS_MAX	600
+static esp_timer_handle_t s_ann;
+static unsigned s_ann_n;		/* wifi task */
+static portMUX_TYPE s_ann_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_ip[4], s_mac[6];	/* the station's address, as Linux uses it */
+static bool s_have_ip;
+static uint8_t s_mdns[MDNS_MAX];	/* mdnsd's last announcement, the whole frame */
+static uint16_t s_mdns_len;
+#define IP6_MAX		3		/* IPv6 addresses (link-local, global..) */
+static uint8_t s_ip6[IP6_MAX][16];
+static unsigned s_nip6;
 static uint8_t s_txbuf[NET_HDR + FRAME_MAX];
 
 /* ---- frames ---- */
@@ -179,8 +201,11 @@ static bool serve_tx(struct nif *nf, struct beat_vq *q)
 			if (!(d->flags & DESC_F_NEXT))
 				break;
 		}
-		if (!bad && n > NET_HDR + 14 && nf->link)
+		if (!bad && n > NET_HDR + 14 && nf->link) {
+			if (nf == &s_sta)
+				snoop(s_txbuf + NET_HDR, n - NET_HDR);
 			send(nf, s_txbuf + NET_HDR, n - NET_HDR);
+		}
 		else
 			(*nf->tx_drop)++;
 		put_used(&r, pos, head, 0);
@@ -350,6 +375,47 @@ static void retry_cb(void *arg)
 	xTaskNotify(s_wtask, N_RETRY, eSetBits);
 }
 
+static void announce_cb(void *arg)
+{
+	xTaskNotify(s_wtask, N_ANNOUNCE, eSetBits);
+}
+
+static void join_silent_cb(void *arg)
+{
+	xTaskNotify(s_wtask, N_JOIN_SILENT, eSetBits);
+}
+
+/* Every join goes through here.  The driver answers one with "connected" or
+ * "disconnected"; measured, it sometimes says neither (a second connect while
+ * one was going on was refused, "sta is connecting", and the first never
+ * finished), and the board stayed "connecting" for good, a lost network never
+ * found again.  So a join that stays silent is ended (its "disconnected" then
+ * goes the usual way: another try, or the backoff). */
+static void join(void)
+{
+	esp_wifi_connect();
+	if (s_join) {
+		esp_timer_stop(s_join);
+		esp_timer_start_once(s_join, (uint64_t)JOIN_SILENT_S * 1000000);
+	}
+}
+
+static void join_answered(void)
+{
+	if (s_join)
+		esp_timer_stop(s_join);
+}
+
+static void on_join_silent(void)
+{
+	if (!s_want || s_sta.link)
+		return;
+	ESP_LOGW("net", "the join had no answer in %d s: again", JOIN_SILENT_S);
+	esp_wifi_disconnect();
+	if (s_join)	/* (and if even that stays silent, again later) */
+		esp_timer_start_once(s_join, (uint64_t)JOIN_SILENT_S * 1000000);
+}
+
 static bool radio_on(void)
 {
 	static bool inited;
@@ -385,6 +451,10 @@ static bool radio_on(void)
 		memset(&ac, 0, sizeof(ac));
 		const esp_timer_create_args_t ta = { .callback = retry_cb, .name = "wifi-retry" };
 		esp_timer_create(&ta, &s_retry);
+		const esp_timer_create_args_t tn = { .callback = announce_cb, .name = "wifi-announce" };
+		esp_timer_create(&tn, &s_ann);
+		const esp_timer_create_args_t tj = { .callback = join_silent_cb, .name = "wifi-join" };
+		esp_timer_create(&tj, &s_join);
 		inited = true;
 	}
 	esp_wifi_set_mode(s_ap_want ? WIFI_MODE_APSTA : WIFI_MODE_STA);
@@ -402,6 +472,7 @@ static void radio_off(void)
 	s_ap_want = false;
 	if (s_retry)
 		esp_timer_stop(s_retry);
+	join_answered();
 	if (s_sta.link)
 		set_link(&s_sta, false);
 	if (s_ap.link)
@@ -504,6 +575,7 @@ static void ap_off(void)
 	drop_queued(&s_ap);
 	L->wifi.ap_clients = 0;
 	set_ap_state(BEAT_AP_OFF);
+	apply_ps();
 }
 
 /* the AP started or stopped: follow what it is now */
@@ -521,6 +593,7 @@ static void on_ap(void)
 	L->wifi.ap_clients = 0;
 	if (L->wifi.ap_state != BEAT_AP_FAILED)
 		set_ap_state(s_ap_want ? BEAT_AP_STARTING : BEAT_AP_OFF);
+	apply_ps();
 }
 
 static void on_ap_clients(void)
@@ -573,9 +646,12 @@ static void do_cmd(void)
 		}
 		s_want = false;
 		esp_timer_stop(s_retry);
+		join_answered();
 		if (s_sta.link)
-			set_link(&s_sta, false);	/* its "disconnected" then counts as a try */
-		esp_wifi_disconnect();
+			set_link(&s_sta, false);
+		/* leaving the one before: its "disconnected" (reason 8 or 36) comes
+		 * after the new join started, and is not that join's answer */
+		s_leaving = esp_wifi_disconnect() == ESP_OK;
 		if (eap)
 			esp_wifi_sta_enterprise_enable();
 		else
@@ -585,9 +661,12 @@ static void do_cmd(void)
 		s_want = true;
 		s_tries = 0;
 		s_backoff = 0;
+		s_hnp_tried = false;
+		s_eap = eap;
 		set_state(BEAT_WIFI_CONNECTING);
+		s_join_at_start = !s_sta_running;
 		if (s_sta_running)
-			esp_wifi_connect();	/* (otherwise at STA_START: on_sta_start) */
+			join();		/* (otherwise at STA_START: on_sta_start) */
 		break;
 	}
 	case BEAT_WIFI_CMD_OFF:
@@ -599,6 +678,7 @@ static void do_cmd(void)
 		s_want = false;
 		if (s_retry)
 			esp_timer_stop(s_retry);
+		join_answered();
 		if (s_sta.link)
 			set_link(&s_sta, false);
 		if (s_started) {
@@ -622,6 +702,236 @@ static void do_cmd(void)
 	}
 }
 
+/* Modem sleep (the radio wakes for the access point's beacons) only while the
+ * screen is dark: lit, answers come at once; dark, the battery matters more
+ * than a ping's 100-300 ms.  Not with the AP on (its clients need it awake). */
+static bool sleeping(void)
+{
+	return s_sta.link && s_dark && !s_ap_running && !s_ap_want;
+}
+
+static void apply_ps(void)
+{
+	if (s_sta.link && !s_ap_running && !s_ap_want)
+		esp_wifi_set_ps(s_dark ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+	if (!s_ann)
+		return;
+	if (sleeping() && !esp_timer_is_active(s_ann)) {
+		s_ann_n = 1;		/* the first mDNS one a minute in: the caches are fresh */
+		esp_timer_start_periodic(s_ann, (uint64_t)ANN_S * 1000000);
+	} else if (!sleeping() && esp_timer_is_active(s_ann)) {
+		esp_timer_stop(s_ann);
+	}
+}
+
+/* ---- saying where the board is, while it sleeps ----
+ * In modem sleep the radio misses most broadcasts and multicasts (measured,
+ * screen dark: 1-2 of 20 broadcasts came in, every unicast did; a longer
+ * wait for broadcast data after the beacon changed nothing).  Whoever knows
+ * the board still reaches it, but nobody can look it up: an ARP request
+ * ("who has 192.168.1.10?") or an mDNS query (beatnux.local) goes unanswered
+ * once the other side's cache runs out.  IPv6 is the same (neighbor
+ * solicitations are multicast), and a Mac tries beatnux.local's IPv6 first:
+ * ssh waited out each IPv6 address before trying IPv4.  So while it sleeps
+ * the board says where it is itself: a gratuitous ARP and an unsolicited
+ * neighbor advertisement per IPv6 address every ANN_S seconds, and every
+ * MDNS_EVERY-th time Linux's own last mDNS announcement again (mdnsd's
+ * address record lives 120 s).  All learned from Linux's frames: the
+ * addresses from what it sends, the announcement from mdnsd's answers. */
+static uint16_t be16(const uint8_t *p)
+{
+	return (uint16_t)(p[0] << 8 | p[1]);
+}
+
+/* an mDNS answer worth repeating: every record alive (never a goodbye), one
+ * of them the A record of the sender's address */
+static bool mdns_ours(const uint8_t *d, uint32_t n, const uint8_t *ip)
+{
+	if (n < 12 || !(d[2] & 0x80))
+		return false;
+	unsigned qd = be16(d + 4), all = qd + be16(d + 6) + be16(d + 8) + be16(d + 10);
+	uint32_t i = 12;
+	bool a = false;
+
+	for (unsigned k = 0; k < all; k++) {
+		for (;;) {			/* the name: labels, ended by 0 or a pointer */
+			if (i >= n)
+				return false;
+			uint8_t l = d[i];
+			if (l >= 0xc0) {
+				i += 2;
+				break;
+			}
+			if (l > 63)
+				return false;
+			i += 1 + l;
+			if (!l)
+				break;
+		}
+		if (k < qd) {
+			i += 4;
+			continue;
+		}
+		if (i + 10 > n)
+			return false;
+		uint16_t type = be16(d + i), rdl = be16(d + i + 8);
+		bool alive = d[i + 4] | d[i + 5] | d[i + 6] | d[i + 7];
+		i += 10;
+		if (!alive || i + rdl > n)
+			return false;
+		if (type == 1 && rdl == 4 && !memcmp(d + i, ip, 4))
+			a = true;
+		i += rdl;
+	}
+	return a;
+}
+
+/* virtio task: an IPv6 frame Linux sends; its source address, kept */
+static void snoop6(const uint8_t *f, uint32_t len)
+{
+	static const uint8_t none[16];
+	const uint8_t *src = f + 22;
+	unsigned i;
+
+	if (len < 54 || src[0] == 0xff || !memcmp(src, none, 16))
+		return;
+	for (i = 0; i < s_nip6; i++)
+		if (!memcmp(s_ip6[i], src, 16))
+			return;
+	taskENTER_CRITICAL(&s_ann_mux);
+	if (s_nip6 == IP6_MAX) {		/* the oldest goes */
+		memmove(s_ip6[0], s_ip6[1], sizeof(s_ip6) - 16);
+		s_nip6--;
+	}
+	memcpy(s_ip6[s_nip6++], src, 16);
+	memcpy(s_mac, f + 6, 6);
+	taskEXIT_CRITICAL(&s_ann_mux);
+}
+
+/* virtio task: a frame Linux sends out of the station */
+static void snoop(const uint8_t *f, uint32_t len)
+{
+	static const uint8_t mdns_group[4] = { 224, 0, 0, 251 };
+
+	if (len >= 14 && f[12] == 0x86 && f[13] == 0xdd) {
+		snoop6(f, len);
+		return;
+	}
+	if (len < 34 || f[12] != 0x08 || f[13] != 0x00 || (f[14] >> 4) != 4)
+		return;
+	const uint8_t *ip = f + 14, *src = ip + 12;
+	uint32_t ihl = (ip[0] & 15) * 4u;
+	if (!src[0] || src[0] == 127 || src[0] >= 224)	/* 0.0.0.0: DHCP asking */
+		return;
+	bool mdns = len <= MDNS_MAX && ihl >= 20 && len >= 14 + ihl + 8 && ip[9] == 17 &&
+		    !memcmp(ip + 16, mdns_group, 4) && be16(ip + ihl) == 5353 &&
+		    be16(ip + ihl + 2) == 5353 && mdns_ours(ip + ihl + 8, len - 14 - ihl - 8, src);
+	if (!mdns && s_have_ip && !memcmp(s_ip, src, 4))
+		return;
+	taskENTER_CRITICAL(&s_ann_mux);
+	if (!s_have_ip || memcmp(s_ip, src, 4)) {	/* a new address: the old announcement goes */
+		memcpy(s_ip, src, 4);
+		memcpy(s_mac, f + 6, 6);
+		s_have_ip = true;
+		s_mdns_len = 0;
+	}
+	if (mdns) {
+		memcpy(s_mdns, f, len);
+		s_mdns_len = (uint16_t)len;
+	}
+	taskEXIT_CRITICAL(&s_ann_mux);
+}
+
+static void forget_address(void)
+{
+	taskENTER_CRITICAL(&s_ann_mux);
+	s_have_ip = false;
+	s_mdns_len = 0;
+	s_nip6 = 0;
+	taskEXIT_CRITICAL(&s_ann_mux);
+}
+
+/* an unsolicited neighbor advertisement for ip6 (RFC 4861 7.2.6): to all
+ * nodes, override set, our MAC as the target's link-layer address */
+static void advertise6(const uint8_t *ip6, const uint8_t *mac)
+{
+	static const uint8_t all_nodes[16] = { 0xff, 2, [15] = 1 };
+	uint8_t f[86] = { 0x33, 0x33, 0, 0, 0, 1 };
+	uint8_t *ip = f + 14, *icmp = ip + 40;
+	uint32_t sum = 32 + 58;			/* the pseudo-header's length and next header */
+
+	memcpy(f + 6, mac, 6);
+	f[12] = 0x86;
+	f[13] = 0xdd;
+	ip[0] = 0x60;
+	ip[5] = 32;				/* payload length */
+	ip[6] = 58;				/* ICMPv6 */
+	ip[7] = 255;				/* hop limit: receivers check it */
+	memcpy(ip + 8, ip6, 16);
+	memcpy(ip + 24, all_nodes, 16);
+	icmp[0] = 136;				/* neighbor advertisement */
+	icmp[4] = 0x20;				/* override */
+	memcpy(icmp + 8, ip6, 16);
+	icmp[24] = 2;				/* target link-layer address */
+	icmp[25] = 1;
+	memcpy(icmp + 26, mac, 6);
+	for (int i = 8; i < 40; i += 2)		/* source and destination */
+		sum += be16(ip + i);
+	for (int i = 0; i < 32; i += 2)
+		sum += be16(icmp + i);
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	sum = ~sum & 0xffff;
+	icmp[2] = sum >> 8;
+	icmp[3] = sum & 0xff;
+	esp_wifi_internal_tx(WIFI_IF_STA, f, sizeof(f));
+}
+
+/* wifi task, every ANN_S seconds while sleeping */
+static void announce(void)
+{
+	static uint8_t m[MDNS_MAX];
+	uint8_t arp[42], ip[4], mac[6], ip6[IP6_MAX][16];
+	uint16_t ml = 0;
+	unsigned n6;
+	bool have;
+
+	if (!sleeping()) {
+		esp_timer_stop(s_ann);
+		return;
+	}
+	bool with_mdns = s_ann_n++ % MDNS_EVERY == 0;
+	taskENTER_CRITICAL(&s_ann_mux);
+	have = s_have_ip;
+	memcpy(ip, s_ip, 4);
+	memcpy(mac, s_mac, 6);
+	n6 = s_nip6;
+	memcpy(ip6, s_ip6, sizeof(ip6));
+	if (with_mdns) {
+		ml = s_mdns_len;
+		memcpy(m, s_mdns, ml);
+	}
+	taskEXIT_CRITICAL(&s_ann_mux);
+	for (unsigned i = 0; i < n6; i++)
+		advertise6(ip6[i], mac);
+	if (!have)
+		return;
+	/* who has <ip>? tell <ip>: everyone who hears it notes the board's MAC */
+	static const uint8_t arp_hdr[8] = { 0, 1, 8, 0, 6, 4, 0, 1 };
+	memset(arp, 0xff, 6);
+	memcpy(arp + 6, mac, 6);
+	arp[12] = 0x08;
+	arp[13] = 0x06;
+	memcpy(arp + 14, arp_hdr, 8);
+	memcpy(arp + 22, mac, 6);
+	memcpy(arp + 28, ip, 4);
+	memset(arp + 32, 0, 6);
+	memcpy(arp + 38, ip, 4);
+	esp_wifi_internal_tx(WIFI_IF_STA, arp, sizeof(arp));
+	if (ml)
+		esp_wifi_internal_tx(WIFI_IF_STA, m, ml);
+}
+
 static void on_up(void)
 {
 	/* awake: in modem sleep the station missed the access point's broadcasts
@@ -629,6 +939,7 @@ static void on_up(void)
 	struct beat_wifi_ap *c = &L->wifi.cur;
 	wifi_ap_record_t ap;
 
+	join_answered();
 	esp_wifi_set_ps(WIFI_PS_NONE);
 	esp_wifi_internal_reg_rxcb(WIFI_IF_STA, rx_cb);
 	if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {	/* (before "connected": beat-wlan reports it) */
@@ -639,9 +950,12 @@ static void on_up(void)
 		c->channel = ap.primary;
 		c->auth = ap.authmode;
 	}
+	if (s_backoff)
+		ESP_LOGW("net", "back on the network");
 	s_tries = 0;
 	s_backoff = 0;
 	set_link(&s_sta, true);
+	apply_ps();
 	refresh_rssi();
 	set_state(BEAT_WIFI_CONNECTED);
 }
@@ -658,8 +972,19 @@ static void on_down(void)
 {
 	bool was = s_sta.link;
 
-	if (was)
+	if (s_leaving && !was && (s_reason == WIFI_REASON_ASSOC_LEAVE || s_reason == WIFI_REASON_STA_LEAVING)) {
+		s_leaving = false;	/* our own leaving: the join goes on */
+		return;
+	}
+	s_leaving = false;
+	join_answered();
+	if (was) {
 		set_link(&s_sta, false);
+		forget_address();
+		ESP_LOGW("net", "lost the network (reason %u)%s", (unsigned)s_reason, s_dark ? ", screen dark" : "");
+	} else if (s_want) {
+		ESP_LOGW("net", "the join failed (reason %u, try %u)", (unsigned)s_reason, s_tries + 1);
+	}
 	L->wifi.reason = s_reason;
 	if (!s_want) {
 		if (s_started && L->wifi.state != BEAT_WIFI_FAILED)
@@ -673,8 +998,26 @@ static void on_down(void)
 			s_backoff = BACKOFF_MAX_S;
 		set_state(BEAT_WIFI_CONNECTING);
 		esp_timer_start_once(s_retry, (uint64_t)s_backoff * 1000000);
+	} else if (key_refused(s_reason) && !s_hnp_tried && !s_eap) {
+		/* WPA3's handshake (SAE) derives the password's element by hash-to-element
+		 * when the network offers it: measured, a phone's hotspot (WPA2/WPA3)
+		 * never finished that one with the right password (204 every time), and
+		 * took the older hunt-and-peck at once.  So a refused password gets one
+		 * more try that way before it counts as wrong. */
+		wifi_config_t wc;
+		s_hnp_tried = true;
+		if (esp_wifi_get_config(WIFI_IF_STA, &wc) == ESP_OK) {
+			wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_HUNT_AND_PECK;
+			esp_wifi_set_config(WIFI_IF_STA, &wc);
+			wipe((volatile char *)&wc, sizeof(wc));
+			ESP_LOGW("net", "the password was refused: once more with WPA3's hunt-and-peck");
+			join();
+		} else {
+			s_want = false;
+			set_state(BEAT_WIFI_FAILED);
+		}
 	} else if (++s_tries < TRIES && !key_refused(s_reason)) {
-		esp_wifi_connect();
+		join();
 	} else {
 		s_want = false;
 		set_state(BEAT_WIFI_FAILED);
@@ -684,8 +1027,12 @@ static void on_down(void)
 /* The station came up: a join asked for while it was starting goes now */
 static void on_sta_start(void)
 {
-	if (s_sta_running && s_want && L->wifi.state == BEAT_WIFI_CONNECTING && !s_sta.link)
-		esp_wifi_connect();
+	/* (only if the join could not go yet: a second connect is refused, and the
+	 * first then never finished) */
+	if (s_sta_running && s_want && s_join_at_start && L->wifi.state == BEAT_WIFI_CONNECTING && !s_sta.link) {
+		s_join_at_start = false;
+		join();
+	}
 }
 
 static void on_scanned(void)
@@ -721,6 +1068,12 @@ static void wifi_task(void *arg)
 	for (;;) {
 		uint32_t bits = 0;
 		xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY);
+		if ((bits & (N_UP | N_DOWN)) == (N_UP | N_DOWN)) {
+			/* both came: which happened last is lost, so ask the driver */
+			wifi_ap_record_t ap;
+			bits &= ~(N_UP | N_DOWN);
+			bits |= esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? N_UP : N_DOWN;
+		}
 		if (bits & N_UP)
 			on_up();
 		if (bits & N_DOWN)
@@ -734,9 +1087,15 @@ static void wifi_task(void *arg)
 		if (bits & N_STA_START)
 			on_sta_start();
 		if ((bits & N_RETRY) && s_want)
-			esp_wifi_connect();
+			join();
+		if (bits & N_JOIN_SILENT)
+			on_join_silent();
 		if (bits & N_CMD)
 			do_cmd();
+		if (bits & N_DARK)
+			apply_ps();
+		if (bits & N_ANNOUNCE)
+			announce();
 	}
 }
 
@@ -744,6 +1103,13 @@ void net_wifi_kick(void)
 {
 	if (s_wtask)
 		xTaskNotify(s_wtask, N_CMD, eSetBits);
+}
+
+void net_screen_dark(bool dark)
+{
+	s_dark = dark;
+	if (s_wtask)
+		xTaskNotify(s_wtask, N_DARK, eSetBits);
 }
 
 void IRAM_ATTR net_wifi_kick_from_isr(BaseType_t *woken)
