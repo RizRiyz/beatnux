@@ -26,6 +26,7 @@
 #include "usbh.h"
 #include "hart1.h"
 #include "link.h"
+#include "power.h"
 #include "virtio.h"
 
 static const char *TAG = "beat";
@@ -132,6 +133,7 @@ static SemaphoreHandle_t s_devices_ready;
 static void devices_task(void *arg)
 {
 	link_init();
+	power_init();
 	virtio_init();
 	flash_init();
 	hid_init();

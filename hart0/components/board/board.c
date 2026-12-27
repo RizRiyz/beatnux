@@ -214,6 +214,16 @@ static void lcd_suspend(void *ctx) {
     s_lcd_switched_at = esp_timer_get_time();
 }
 
+void board_lcd_sleep(bool on) {
+    static bool s_asleep;
+    if (on == s_asleep) return;
+    if (on)
+        lcd_suspend(NULL);
+    else if (!lcd_resume(NULL))
+        return;
+    s_asleep = on;
+}
+
 /* ILI9341 "read display power mode" (0Ah): bit 4 sleep out, bit 2 display on; 0x9C when running normally (measured),
  * 0x08 after the controller reset itself. Returns -1 if it can't be read. */
 /* Reading from the panel uses MISO, the line the microSD answers on. The S31 PocketOS, whose card works, never reads

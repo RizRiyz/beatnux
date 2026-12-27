@@ -35,8 +35,10 @@ typedef void (*board_key_cb)(int row, int col, bool pressed);
 void board_keyboard_start(board_key_cb cb);
 int board_i2c_scan(uint8_t *found, int max); /* addresses answering on the I2C bus */
 void board_keyboard_set_dark(bool dark); /* screen dark: a key press wakes the chip from light sleep (keyboard.c) */
+bool board_keyboard_quiet(void);         /* before deep sleep: no events waiting (INT high); false if it stays low */
 void board_keyboard_test_stuck(bool on); /* test: the ESP holds the keyboard's INT line low (a stuck controller) */
-bool board_keyboard_configured(void);    /* the TCA8418 still holds its setup (false after an unexpected reset) */
+bool board_keyboard_configured(void);
+void board_lcd_sleep(bool on);           /* the panel's own sleep (SLPIN): dark and drawing less; it keeps its picture */    /* the TCA8418 still holds its setup (false after an unexpected reset) */
 typedef struct {
     bool present;          /* answers on I2C */
     uint8_t gpio1, gpio2, gpio3; /* KP_GPIO1..3: 0x0F 0xFF 0x03 when set up for the 4x10 matrix */

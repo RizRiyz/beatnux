@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/time.h>
 #include "board.h"
+#include "driver/rtc_io.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
@@ -27,6 +28,7 @@
 #include "usbh.h"
 #include "net.h"
 #include "virtio.h"
+#include "power.h"
 
 #define REG(a) (*(volatile uint32_t *)(a))
 #define BAND_ROWS 24 /* 15 KB per band: two in internal RAM, one filling while one goes out */
@@ -186,6 +188,8 @@ static void wdt_kick(void)
 		esp_timer_start_once(s_wdt, (uint64_t)s * 1000000u);
 }
 
+#define KEY_INT_GPIO	7
+
 static void power(void)
 {
 	uint32_t what = L->power;
@@ -195,8 +199,19 @@ static void power(void)
 	virtio_sync();
 	if (what == BEAT_POWER_OFF) {
 		board_backlight(0);
-		note(BEAT_RESET_POWERON);	/* the next start is the reset button's */
+		board_lcd_sleep(true);
+		note(BEAT_RESET_POWERON);	/* the next start is a new one */
 		esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+		/* any key starts it again: the keyboard's INT (GPIO 7, one of the
+		 * low-power pins) goes low on a key press; it needs its pull-up kept
+		 * through deep sleep.  (Without that, the reset button.) */
+		if (board_keyboard_quiet()) {
+			rtc_gpio_pullup_en(KEY_INT_GPIO);
+			rtc_gpio_pulldown_dis(KEY_INT_GPIO);
+			esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+			esp_sleep_enable_ext1_wakeup_io(1ULL << KEY_INT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+		} else
+			ESP_LOGW(TAG, "the keyboard's INT stays low: only the reset button starts the board");
 		esp_deep_sleep_start();
 	}
 	reset_chip(L->wdt.panic ? BEAT_RESET_PANIC : BEAT_RESET_REBOOT);
@@ -231,8 +246,14 @@ static void link_task(void *arg)
 		uint32_t ev = __atomic_exchange_n(&L->to_hart0, 0, __ATOMIC_SEQ_CST);
 		if (ev & BEAT_EV_FB_DIRTY)
 			push_dirty();
-		if (ev & BEAT_EV_BACKLIGHT)
+		if (ev & BEAT_EV_BACKLIGHT) {	/* dark: the panel sleeps too */
+			if (L->backlight)
+				board_lcd_sleep(false);
 			board_backlight((int)L->backlight);
+			if (!L->backlight)
+				board_lcd_sleep(true);
+			net_screen_dark(!L->backlight);
+		}
 		if (ev & (BEAT_EV_VIRTIO | BEAT_EV_INSTALL)) /* raced past the doorbell's check */
 			virtio_kick();
 		if (ev & BEAT_EV_WIFI)

@@ -197,7 +197,7 @@ sure() {	# KEY key COMMAND WORDS DOING: the key again (either case) runs COMMAND
 }
 leave() {
 	while true; do
-		printf '\033[H\033[J\033[1mMainframe closed\033[m\n\n  Enter  back to Mainframe\n  C      console ("exit" comes back here)\n  R      reboot\n  S      shut down\n' > /dev/tty1
+		printf '\033[H\033[J\033[1mMainframe closed\033[m\n\n  Enter  back to Mainframe\n  C      console ("exit" comes back here)\n  R      reboot\n  S      shut down (any key starts it again)\n' > /dev/tty1
 		read -r -s -n 1 k < /dev/tty1
 		case "$k" in
 		"") return ;;

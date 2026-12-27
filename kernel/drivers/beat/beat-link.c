@@ -38,6 +38,7 @@
 #include <linux/module.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mutex.h>
+#include <linux/power_supply.h>
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
@@ -168,6 +169,9 @@ struct beat {
 	unsigned int usbh_gen[BEAT_USBH_HID];
 	unsigned int usbh_disk_kb;
 	spinlock_t usbh_out_lock;	/* output reports: one writer at a time */
+
+	/* the battery and USB power, measured by hart 0 */
+	struct power_supply *bat, *usb;
 };
 
 static struct beat *beat_dev;	/* the one link (percpu irq cookie below) */
@@ -1318,13 +1322,45 @@ static ssize_t hart0_log_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(hart0_log);
 
+/* the battery's minute log (oldest first): "minute mV" and "usb" for minutes
+ * on USB, for measuring how fast it runs down */
+static ssize_t battery_log_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct beat *b = dev_get_drvdata(dev);
+	struct beat_battery *bt = &b->link->battery;
+	unsigned int head = smp_load_acquire(&bt->hist_head);
+	unsigned int n = min_t(unsigned int, head, BEAT_BAT_HIST), i;
+	int len = 0;
+
+	for (i = head - n; i != head; i++) {
+		u16 v = READ_ONCE(bt->hist[i % BEAT_BAT_HIST]);
+		len += sysfs_emit_at(buf, len, "%u %u%s\n", i, v & ~BEAT_BAT_HIST_USB,
+				     v & BEAT_BAT_HIST_USB ? " usb" : "");
+	}
+	return len;
+}
+static DEVICE_ATTR_RO(battery_log);
+
+/* what the battery's numbers come from: the ADC codes and the pull-down factor */
+static ssize_t battery_raw_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct beat_battery *bt = &((struct beat *)dev_get_drvdata(dev))->link->battery;
+
+	return sysfs_emit(buf, "plain %u pulldown %u k %u.%03u%s samples %u flags %#x\n",
+			  READ_ONCE(bt->raw_plain), READ_ONCE(bt->raw_pd), bt->k_milli / 1000,
+			  bt->k_milli % 1000, bt->flags & BEAT_BAT_CALIBRATED ? " (learned)" : " (estimate)",
+			  READ_ONCE(bt->samples), READ_ONCE(bt->flags));
+}
+static DEVICE_ATTR_RO(battery_raw);
+
 static struct attribute *beat_attrs[] = {
 	&dev_attr_frames.attr, &dev_attr_keys.attr, &dev_attr_backlight.attr,
 	&dev_attr_install.attr, &dev_attr_wifi.attr, &dev_attr_wifi_scan.attr,
 	&dev_attr_wifi_scans.attr, &dev_attr_wifi_stats.attr, &dev_attr_wifi_ca.attr,
 	&dev_attr_wifi_ap.attr,
 	&dev_attr_flash.attr, &dev_attr_usb_kbd.attr, &dev_attr_usb_kbd_taps.attr,
-	&dev_attr_last_reset.attr, &dev_attr_usb_host.attr, &dev_attr_usb_devices.attr, &dev_attr_hart0_log.attr, NULL
+	&dev_attr_last_reset.attr, &dev_attr_usb_host.attr, &dev_attr_usb_devices.attr, &dev_attr_hart0_log.attr,
+	&dev_attr_battery_log.attr, &dev_attr_battery_raw.attr, NULL
 };
 ATTRIBUTE_GROUPS(beat);
 
@@ -1368,6 +1404,10 @@ static irqreturn_t beat_link_irq(int irq, void *dev_id)
 		complete(&b->flash_done);
 	if (ev & BEAT_EV_USBH_NEWS)
 		queue_work(system_highpri_wq, &b->usbh_work);
+	if ((ev & BEAT_EV_BATTERY) && b->bat) {
+		power_supply_changed(b->bat);
+		power_supply_changed(b->usb);
+	}
 	for_each_set_bit(n, &vdevs, BEAT_VIRTIO_MAX)
 		generic_handle_domain_irq(b->domain, n);
 	return IRQ_HANDLED;
@@ -1509,6 +1549,114 @@ static int beat_rtc_init(struct beat *b)
 	return devm_rtc_register_device(rtc);
 }
 
+/* ---- the battery and USB power: /sys/class/power_supply/{battery,usb} ----
+ * Hart 0 measures VSYS (beat_link.h, battery).  There is no charger status: on
+ * USB the battery shows as charging, and its level is not known until it is
+ * unplugged (capacity then reads as ENODATA). */
+
+static enum power_supply_property beat_bat_props[] = {
+	POWER_SUPPLY_PROP_STATUS, POWER_SUPPLY_PROP_PRESENT, POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_CAPACITY, POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG, POWER_SUPPLY_PROP_SCOPE,
+};
+
+static int beat_bat_get(struct power_supply *psy, enum power_supply_property psp,
+			union power_supply_propval *val)
+{
+	struct beat *b = power_supply_get_drvdata(psy);
+	struct beat_battery *bt = &b->link->battery;
+	unsigned int flags = READ_ONCE(bt->flags);
+	int pct = READ_ONCE(bt->pct), min = READ_ONCE(bt->minutes_left);
+
+	if (!(flags & BEAT_BAT_VALID) && psp != POWER_SUPPLY_PROP_TECHNOLOGY && psp != POWER_SUPPLY_PROP_SCOPE &&
+	    psp != POWER_SUPPLY_PROP_PRESENT && psp != POWER_SUPPLY_PROP_STATUS)
+		return -ENODATA;
+	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+		val->intval = !(flags & BEAT_BAT_VALID) ? POWER_SUPPLY_STATUS_UNKNOWN :
+			      flags & BEAT_BAT_USB ? POWER_SUPPLY_STATUS_CHARGING :
+			      POWER_SUPPLY_STATUS_DISCHARGING;
+		break;
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = 1;
+		break;
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:	/* VSYS: on USB the charger's */
+		val->intval = READ_ONCE(bt->mv) * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CAPACITY:
+		if (pct < 0)
+			return -ENODATA;
+		val->intval = pct;
+		break;
+	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
+		val->intval = pct < 0 ? POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN :
+			      pct <= 5 ? POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL :
+			      pct <= 15 ? POWER_SUPPLY_CAPACITY_LEVEL_LOW :
+			      pct >= 98 ? POWER_SUPPLY_CAPACITY_LEVEL_FULL : POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+		break;
+	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG:
+		if (min < 0)
+			return -ENODATA;
+		val->intval = min * 60;
+		break;
+	case POWER_SUPPLY_PROP_SCOPE:
+		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static enum power_supply_property beat_usb_props[] = { POWER_SUPPLY_PROP_ONLINE };
+
+static int beat_usb_get(struct power_supply *psy, enum power_supply_property psp,
+			union power_supply_propval *val)
+{
+	struct beat *b = power_supply_get_drvdata(psy);
+	unsigned int flags = READ_ONCE(b->link->battery.flags);
+
+	if (psp != POWER_SUPPLY_PROP_ONLINE)
+		return -EINVAL;
+	val->intval = (flags & BEAT_BAT_VALID) && (flags & BEAT_BAT_USB);
+	return 0;
+}
+
+static const struct power_supply_desc beat_bat_desc = {
+	.name = "battery", .type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = beat_bat_props, .num_properties = ARRAY_SIZE(beat_bat_props),
+	.get_property = beat_bat_get,
+};
+
+static char *beat_usb_supplies[] = { "battery" };
+
+static const struct power_supply_desc beat_usb_desc = {
+	.name = "usb", .type = POWER_SUPPLY_TYPE_USB,
+	.properties = beat_usb_props, .num_properties = ARRAY_SIZE(beat_usb_props),
+	.get_property = beat_usb_get,
+};
+
+static int beat_power_init(struct beat *b)
+{
+	struct power_supply_config cfg = { .drv_data = b };
+	struct power_supply *bat, *usb;
+
+	bat = devm_power_supply_register(b->dev, &beat_bat_desc, &cfg);
+	if (IS_ERR(bat))
+		return PTR_ERR(bat);
+	cfg.supplied_to = beat_usb_supplies;
+	cfg.num_supplicants = ARRAY_SIZE(beat_usb_supplies);
+	usb = devm_power_supply_register(b->dev, &beat_usb_desc, &cfg);
+	if (IS_ERR(usb))
+		return PTR_ERR(usb);
+	b->usb = usb;
+	smp_store_release(&b->bat, bat);	/* (the doorbell may look at it now) */
+	return 0;
+}
+
 static int beat_link_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1574,6 +1722,9 @@ static int beat_link_probe(struct platform_device *pdev)
 	ret = beat_rtc_init(b);
 	if (ret)
 		dev_warn(dev, "clock: %d\n", ret);
+	ret = beat_power_init(b);
+	if (ret)
+		dev_warn(dev, "battery: %d\n", ret);
 	dev_info(dev, "screen %ux%u, keyboard: linked to hart 0\n", BEAT_FB_WIDTH, BEAT_FB_HEIGHT);
 	return 0;
 }

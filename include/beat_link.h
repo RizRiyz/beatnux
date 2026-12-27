@@ -14,7 +14,7 @@
 #define BEAT_LINK_H
 
 #define BEAT_LINK_MAGIC		0x4b4e4c42u	/* "BLNK" */
-#define BEAT_LINK_VERSION	14u
+#define BEAT_LINK_VERSION	15u
 
 #define BEAT_DOORBELL_TO_HART0	0x20586018u	/* HP_SYSTEM_CPU_INT_FROM_CPU_2 */
 #define BEAT_DOORBELL_TO_HART1	0x2058601cu	/* HP_SYSTEM_CPU_INT_FROM_CPU_3 */
@@ -24,6 +24,7 @@
 #define BEAT_EV_FB_DONE		(1u << 1)	/* the rows asked for are on the panel */
 #define BEAT_EV_FLASH_DONE	(1u << 2)	/* flash.cmd is done: flash.result holds the outcome */
 #define BEAT_EV_USBH_NEWS	(1u << 3)	/* usbh: a device came or went, or new input reports */
+#define BEAT_EV_BATTERY		(1u << 4)	/* battery: what it shows changed (USB, level, ~50 mV) */
 
 /* to_hart0 bits (Linux sets) */
 #define BEAT_EV_FB_DIRTY	(1u << 0)	/* rows marked in fb_rows[] changed */
@@ -310,6 +311,31 @@ struct beat_vdev {
 
 #define BEAT_H0LOG		4096		/* power of two */
 
+/* The battery.  The board's only power signal is VSYS on GPIO 42 (a 47k/47k
+ * divider): no charger status, no fuel gauge.  Hart 0 measures it every 5 s
+ * (20 s with the screen dark) and works out the rest; on USB VSYS is the
+ * charger's, so the cell's level is not known until it is unplugged
+ * (last_pct has the last one).  hist[] keeps VSYS once a minute, for
+ * measuring how fast the battery runs down (Linux: sysfs battery_log) */
+#define BEAT_BAT_VALID		(1u << 0)	/* there is a reading */
+#define BEAT_BAT_USB		(1u << 1)	/* external power (VSYS above a cell's ~4.2 V) */
+#define BEAT_BAT_CALIBRATED	(1u << 2)	/* the pull-down factor was learned on this board */
+#define BEAT_BAT_HIST		128		/* minutes, power of two */
+#define BEAT_BAT_HIST_USB	0x8000u		/* in hist[]: that minute was on USB */
+
+struct beat_battery {
+	unsigned int flags;		/* BEAT_BAT_* */
+	unsigned int mv;		/* VSYS (smoothed on battery) */
+	int pct;			/* 0..100; -1: not known (on USB, or no reading yet) */
+	int last_pct;			/* the last level on battery (kept over restarts); -1 none */
+	int minutes_left;		/* from the last 10-30 minutes on battery; -1 not known */
+	unsigned int raw_plain, raw_pd;	/* the last ADC codes, pull-down off / on */
+	unsigned int k_milli;		/* VSYS / pin with the pull-down on, x 1000 */
+	unsigned int samples;		/* readings since hart 0 started */
+	unsigned int hist_head;		/* minutes written to hist[] */
+	unsigned short hist[BEAT_BAT_HIST];	/* mV | BEAT_BAT_HIST_USB */
+};
+
 struct beat_link {
 	unsigned int magic;		/* hart 0 writes it before starting hart 1 */
 	unsigned int version;
@@ -353,6 +379,8 @@ struct beat_link {
 	 * the USB host's lines), a ring; Linux reads it (sysfs hart0_log) */
 	unsigned int h0log_head;	/* hart 0: bytes written so far */
 	char h0log[BEAT_H0LOG];
+
+	struct beat_battery battery;	/* hart 0 */
 };
 
 #endif

@@ -142,6 +142,22 @@ static void key_task(void *arg) {
 
 /* Test (`sleep stuckkey on|off`): hold INT low from the ESP side, as a stuck controller would. INT is open-drain with
  * a pull-up, so the ESP can pull it down too; the pin keeps its setup in light sleep. */
+/* Before deep sleep: no events waiting, so INT is high and the next key press pulls it low (the wake-up). INT must
+ * stay high for 300 ms (a key still held would wake the chip as it is let go); gives up after 3 s. */
+bool board_keyboard_quiet(void) {
+    int high_ms = 0;
+    for (int t = 0; t < 3000 && high_ms < 300; t += 10) {
+        if (gpio_get_level(PIN_KINT)) {
+            high_ms += 10;
+        } else {
+            high_ms = 0;
+            drain();
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return high_ms >= 300;
+}
+
 void board_keyboard_test_stuck(bool on) {
     if (on == s_test_stuck) return;
     s_test_stuck = on;
